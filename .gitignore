@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.ipynb_checkpoints/
+.env
+*.pyc
+spark-warehouse/
+metastore_db/
+derby.log
+data/raw/
+data/local_delta/
+docs/*.tmp
