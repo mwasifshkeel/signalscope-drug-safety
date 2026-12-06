@@ -23,8 +23,23 @@ def get_spark(warehouse):
                .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
                .config("spark.sql.warehouse.dir", str(warehouse))
                .config("spark.sql.session.timeZone", "Asia/Karachi")
-               .config("spark.driver.memory", "4g"))
-    return configure_spark_with_delta_pip(builder).getOrCreate()
+               .config("spark.driver.memory", "4g")
+               .config("spark.ui.showConsoleProgress", "false"))
+    spark = configure_spark_with_delta_pip(builder).getOrCreate()
+    register_existing(spark, pathlib.Path(warehouse))
+    return spark
+
+
+def register_existing(spark, warehouse):
+    """The local catalog is in memory, so re-register Delta tables left by an earlier run."""
+    db = warehouse / "smogwatch.db"
+    if not db.exists():
+        return
+    spark.sql("CREATE SCHEMA IF NOT EXISTS spark_catalog.smogwatch")
+    for table in sorted(db.iterdir()):
+        if (table / "_delta_log").exists():
+            spark.sql(f"CREATE TABLE IF NOT EXISTS spark_catalog.smogwatch.{table.name} "
+                      f"USING delta LOCATION '{table}'")
 
 
 def localise(src, raw_dir):
