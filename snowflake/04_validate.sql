@@ -15,7 +15,7 @@ GROUP BY city
 ORDER BY unhealthy_days DESC, city;
 
 -- V4: Lahore November 2025 mean of daily PM2.5
-SELECT ROUND(AVG(pm25_mean), 2) AS lahore_nov_2025
+SELECT ROUND(CAST(AVG(pm25_mean) AS DECIMAL(12, 4)), 2) AS lahore_nov_2025
 FROM SMOGWATCH_DB.CORE.CUR_DAILY
 WHERE city = 'lahore' AND d >= '2025-11-01' AND d < '2025-12-01';
 
