@@ -1,0 +1,69 @@
+"""Run the Databricks notebooks on a local Spark + Delta session.
+
+The notebooks are plain .py exports. This runner rewrites the few lines that are
+Databricks specific (catalog name, volume path, CREATE VOLUME) and executes the
+cells in order. It is the fallback when the Free Edition workspace is unavailable
+and the way the pipeline is tested without one.
+"""
+import argparse
+import pathlib
+import re
+import shutil
+
+from delta import configure_spark_with_delta_pip
+from pyspark.sql import SparkSession
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+NOTEBOOKS = ["01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py"]
+
+
+def get_spark(warehouse):
+    builder = (SparkSession.builder.master("local[*]").appName("smogwatch")
+               .config("spark.sql.extensions", "io.delta.sql.DeltaSparkSessionExtension")
+               .config("spark.sql.catalog.spark_catalog", "org.apache.spark.sql.delta.catalog.DeltaCatalog")
+               .config("spark.sql.warehouse.dir", str(warehouse))
+               .config("spark.sql.session.timeZone", "Asia/Karachi")
+               .config("spark.driver.memory", "4g"))
+    return configure_spark_with_delta_pip(builder).getOrCreate()
+
+
+def localise(src, raw_dir):
+    src = src.replace('CAT = "workspace"', 'CAT = "spark_catalog"')
+    src = src.replace('base = f"/Volumes/{CAT}/{SCH}/raw"', f'base = "{raw_dir}"')
+    src = re.sub(r'^spark\.sql\(f"CREATE VOLUME.*\n', "", src, flags=re.M)
+    return src
+
+
+def cells(src):
+    for cell in src.split("# COMMAND ----------"):
+        lines = cell.strip("\n").splitlines()
+        if any(l.startswith("# MAGIC %sql") for l in lines):
+            sql = "\n".join(l.replace("# MAGIC", "", 1).replace("%sql", "", 1)
+                            for l in lines if l.startswith("# MAGIC")).replace("workspace.", "spark_catalog.")
+            yield f'spark.sql("""{sql}""").show(40, False)'
+        else:
+            yield "\n".join(l for l in lines if not l.startswith("# MAGIC"))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--raw", default=str(ROOT / "data/raw"))
+    p.add_argument("--warehouse", default=str(ROOT / "data/local_delta"))
+    p.add_argument("--fresh", action="store_true", help="delete the local warehouse first")
+    p.add_argument("--only", nargs="*", default=NOTEBOOKS)
+    a = p.parse_args()
+    if a.fresh:
+        shutil.rmtree(a.warehouse, ignore_errors=True)
+    spark = get_spark(a.warehouse)
+    spark.sparkContext.setLogLevel("ERROR")
+    for name in a.only:
+        print(f"== {name}")
+        src = localise((ROOT / "databricks" / name).read_text(), a.raw)
+        scope = {"spark": spark}
+        for code in cells(src):
+            exec(code, scope)
+    spark.stop()
+
+
+if __name__ == "__main__":
+    main()
