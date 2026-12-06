@@ -9,3 +9,5 @@ derby.log
 data/raw/
 data/local_delta/
 docs/*.tmp
+data/pgdata/
+data/pg.log
