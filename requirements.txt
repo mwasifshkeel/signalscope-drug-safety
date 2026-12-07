@@ -1,13 +1,5 @@
+# Laptop steps: ingest fallback, Postgres check, Kafka demo
 requests
 pandas
-numpy
-scipy
-matplotlib
-seaborn
-scikit-learn
-pyspark==4.0.1
-delta-spark==4.0.0
-nbformat
-jupyter
-kafka-python
 psycopg2-binary
+kafka-python

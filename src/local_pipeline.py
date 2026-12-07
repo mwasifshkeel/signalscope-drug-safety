@@ -6,15 +6,19 @@ cells in order. It is the fallback when the Free Edition workspace is unavailabl
 and the way the pipeline is tested without one.
 """
 import argparse
+import os
 import pathlib
 import re
 import shutil
+import warnings
 
 from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 
+os.environ.setdefault("MPLBACKEND", "Agg")
+warnings.filterwarnings("ignore", message="FigureCanvasAgg is non-interactive")
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NOTEBOOKS = ["01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py", "05_checks.py", "06_export.py"]
+NOTEBOOKS = ["00_ingest.py", "01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py", "05_checks.py", "06_export.py", "07_eda.py"]
 
 
 def get_spark(warehouse):
@@ -50,6 +54,13 @@ def localise(src, raw_dir, export_dir):
     return src
 
 
+def show(obj):
+    """Stand-in for the Databricks display() function."""
+    if hasattr(obj, "toPandas"):
+        obj = obj.toPandas()
+    print(obj.to_string(index=False) if hasattr(obj, "to_string") else obj)
+
+
 def cells(src):
     for cell in src.split("# COMMAND ----------"):
         lines = cell.strip("\n").splitlines()
@@ -76,7 +87,7 @@ def main():
     for name in a.only:
         print(f"== {name}")
         src = localise((ROOT / "databricks" / name).read_text(), a.raw, a.exports)
-        scope = {"spark": spark}
+        scope = {"spark": spark, "display": show}
         for code in cells(src):
             exec(code, scope)
     spark.stop()
