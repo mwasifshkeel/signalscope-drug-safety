@@ -1,5 +1,10 @@
-"""Build and execute src/eda.ipynb from the cell list below."""
+"""Build src/eda.ipynb from the cell list below. Pass --run to execute it as well.
+
+Expects data/raw (from src/ingest.py) and data/gold/gld_daily_city_full.csv
+(downloaded from the Databricks exports volume). Figures go to docs/figures.
+"""
 import pathlib
+import sys
 
 import nbformat as nbf
 from nbconvert.preprocessors import ExecutePreprocessor
@@ -95,8 +100,10 @@ fig.tight_layout(); fig.savefig(f"{FIG}/unhealthy_days.png"); plt.show()'''),
 def main():
     nb = nbf.v4.new_notebook()
     nb.cells = [nbf.v4.new_markdown_cell(s) if k == "md" else nbf.v4.new_code_cell(s) for k, s in CELLS]
-    ExecutePreprocessor(timeout=600, kernel_name="python3", resources={"metadata": {"path": str(ROOT / "src")}}).preprocess(
-        nb, {"metadata": {"path": str(ROOT / "src")}})
+    (ROOT / "docs/figures").mkdir(parents=True, exist_ok=True)
+    if "--run" in sys.argv:
+        ExecutePreprocessor(timeout=600, kernel_name="python3", resources={"metadata": {"path": str(ROOT / "src")}}).preprocess(
+            nb, {"metadata": {"path": str(ROOT / "src")}})
     nbf.write(nb, ROOT / "src/eda.ipynb")
 
 
