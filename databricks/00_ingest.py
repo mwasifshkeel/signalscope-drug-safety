@@ -68,5 +68,6 @@ for tag, (url, hourly) in SOURCES.items():
 # COMMAND ----------
 files = sorted(f for f in os.listdir(base) if f.endswith(".csv"))
 rows = {tag: sum(len(pd.read_csv(f"{base}/{f}", usecols=["city"])) for f in files if f.startswith(tag)) for tag in SOURCES}
-print(f"{len(files)} files in {base}")
+size_mb = sum(os.path.getsize(f"{base}/{f}") for f in files) / 1e6
+print(f"{len(files)} files in {base}, {size_mb:.1f} MB")
 print("data rows:", rows)

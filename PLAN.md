@@ -2,31 +2,39 @@
 
 How to take this repo from code to a working project in one day, and what to save along the way so the final report can be written from your own results.
 
-Two machines are involved:
+Almost all of the work runs on Databricks:
+- ingest
+- bronze, silver and gold
+- checks and the model
+- EDA and the charts
+- the dashboard and the export
 
-- **Linux laptop** (this repo): ingest, local checks, Postgres, EDA, Kafka, and the browser for Databricks and Snowflake.
-- **Windows PC**: Power BI Desktop only.
+Only a few things stay off the platform:
+- **Your laptop:** a browser, plus two small steps that are local by design (the Postgres cross-check and the optional Kafka demo).
+- **Windows PC:** Power BI Desktop.
+- **Snowflake:** the serving warehouse.
 
 Nothing here needs a card. Databricks Free Edition has quotas instead of a bill. The Snowflake trial runs on free credits.
 
 ## 0. Today at a glance
 
-| Block | Step | Time |
-| --- | --- | --- |
-| 1 | Local setup and ingest (sections 2 and 3) | 30 min |
-| 2 | Databricks: upload, notebooks, Job, dashboard, export (section 4) | 2 h |
-| 3 | EDA notebook (section 5) | 15 min |
-| 4 | Snowflake: setup, stream, task, two loads (section 6) | 1 h |
-| 5 | Postgres cross-check (section 7) | 15 min |
-| 6 | Power BI on Windows (section 8) | 1.5 h |
-| 7 | Kafka demo, optional (section 9) | 30 min |
-| 8 | Clean rerun, shutdown, secrets scan (sections 10 and 11) | 30 min |
-| 9 | Send me the results (section 12) | 15 min |
+| Block | Step | Where | Time |
+| --- | --- | --- | --- |
+| 1 | Repo and light local setup (section 2) | Laptop | 10 min |
+| 2 | Databricks: import notebooks, ingest (section 3) | Databricks | 20 min |
+| 3 | Databricks: pipeline, checks, model, Job, dashboard, export (section 4) | Databricks | 2 h |
+| 4 | Databricks: EDA notebook (section 5) | Databricks | 20 min |
+| 5 | Snowflake: setup, stream, task, two loads (section 6) | Snowflake | 1 h |
+| 6 | Postgres cross-check (section 7) | Laptop | 15 min |
+| 7 | Power BI (section 8) | Windows | 1.5 h |
+| 8 | Kafka demo, optional (section 9) | Laptop | 30 min |
+| 9 | Clean rerun, shutdown, secrets scan (sections 10 and 11) | Databricks, Snowflake | 30 min |
+| 10 | Send me the results (section 12) | Laptop | 15 min |
 
 Keep two folders in the repo for evidence as you go:
 
 ```bash
-mkdir -p results docs/screenshots
+mkdir -p results docs/screenshots docs/figures
 ```
 
 - Text output goes into `results/` with the file names given in each step (paste the output into a text file).
@@ -50,7 +58,9 @@ Keep your Snowflake username and password in a password manager or a local `.env
 
 ---
 
-## 2. Local setup (Linux)
+## 2. Local setup (laptop, light)
+
+The laptop only needs the packages for the Postgres check, the Kafka demo and the ingest fallback:
 
 ```bash
 cd ~/Music/pads-project
@@ -58,71 +68,24 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Spark 4 needs Java 17 or 21. Fedora's default Java 25 makes PySpark fail with `JAVA_GATEWAY_EXITED`. A JDK 21 is already installed at `~/.local/jdk21`. On a fresh machine:
-
-```bash
-conda create -y -p ~/.local/jdk21 -c conda-forge openjdk=21
-```
-
-Before any Spark command in a terminal:
-
-```bash
-export JAVA_HOME=~/.local/jdk21 PATH=~/.local/jdk21/bin:$PATH
-```
-
-Spark is only needed locally for the fallback run (section 4.12). Databricks does not need it.
+No Spark and no Java are needed unless you use the local fallback in 4.8.
 
 ---
 
-## 3. Ingest raw data
+## 3. Databricks: import the notebooks and ingest
 
-```bash
-.venv/bin/python src/ingest.py 2>&1 | tee results/R01_ingest.txt
-ls data/raw | wc -l                      >> results/R01_ingest.txt
-du -sh data/raw                          >> results/R01_ingest.txt
-cat data/raw/aq_*.csv | wc -l            >> results/R01_ingest.txt
-cat data/raw/wx_*.csv | wc -l            >> results/R01_ingest.txt
-```
-
-**Expect:** 80 files, one per source, city and year. The script makes 80 API calls with a 1 second pause, so it takes 3 to 4 minutes. Files that already exist are skipped, so a rerun after a network error just continues.
-
-The two `wc -l` counts include one header line per file (40 per source). T1 later compares data rows only, so subtract 40.
-
----
-
-## 4. Databricks Free Edition
-
-### 4.1 Find your catalog name
+### 3.1 Find your catalog name
 
 1. Log in. In the left sidebar open **Catalog**.
 2. You should see a catalog called `workspace`. If it has a different name, you need to change `CAT = "workspace"` at the top of every notebook in `databricks/`, and also `workspace.` in the SQL cell at the end of `03_gold.py`.
 
-### 4.2 Create the schema and the raw volume
-
-1. In the sidebar open **SQL Editor**.
-2. Pick the **Serverless Starter Warehouse** at the top right.
-3. Run:
-
-```sql
-CREATE SCHEMA IF NOT EXISTS workspace.smogwatch;
-CREATE VOLUME IF NOT EXISTS workspace.smogwatch.raw;
-```
-
-### 4.3 Upload the raw CSVs
-
-1. Go to **Catalog > workspace > smogwatch > Volumes > raw**.
-2. Click **Upload to this volume**.
-3. Drag in all 80 files from `data/raw` (select them all with Ctrl+A in the file picker) and wait until every file shows as uploaded.
-4. Check that the volume lists 80 files.
-
-**Screenshot:** `docs/screenshots/01_volume_raw.png` (the volume listing).
-
-### 4.4 Import the notebooks
+### 3.2 Import the notebooks
 
 1. In the sidebar open **Workspace > Home** (your user folder).
-2. Click the kebab menu (three dots) or right-click, then **Create > Folder**. Name it `smogwatch`.
+2. Use the kebab menu (three dots) or right-click, then **Create > Folder**. Name it `smogwatch`.
 3. Open the folder, then use the menu **Import > File**.
-4. Select these files from the repo's `databricks/` folder:
+4. Select every file in the repo's `databricks/` folder:
+   - `00_ingest.py`
    - `01_bronze.py`
    - `02_silver.py`
    - `03_gold.py`
@@ -130,25 +93,46 @@ CREATE VOLUME IF NOT EXISTS workspace.smogwatch.raw;
    - `04_ml_sklearn.py`
    - `05_checks.py`
    - `06_export.py`
+   - `07_eda.py`
 
-They start with `# Databricks notebook source`, so they import as notebooks with cells, not as plain files. If the dialog only takes one file at a time, repeat it for each file.
+They start with `# Databricks notebook source`, so they import as notebooks with cells. If the dialog only takes one file at a time, repeat it for each file.
 
-The alternative is a Git folder: push the repo to GitHub, then use **Workspace > Create > Git folder** with the repo URL. Either way works.
+The alternative is a Git folder: push the repo to GitHub, then use **Workspace > Create > Git folder** with the repo URL. With a Git folder, edits you make in Databricks can be committed straight back to the repo.
 
-### 4.5 Run the notebooks one by one
+### 3.3 Run the ingest notebook
 
-For each notebook:
-
-1. Open it.
+1. Open **00_ingest**.
 2. Click **Connect** at the top and pick **Serverless**.
 3. Click **Run all**.
-4. Copy the printed output into the results file listed below.
+
+The notebook creates the schema `workspace.smogwatch` and the volume `raw`. It then makes 80 calls to Open-Meteo (8 cities x 5 years x 2 sources, 1 second apart) and writes one CSV per call into the volume. Expect 4 to 6 minutes. The last cell prints the file count and the data rows per source.
+
+**Expect:** 80 files, and a row count for `aq` and for `wx`.
+
+**Save:** the whole output to `results/R01_ingest.txt`.
+
+**Screenshot:** `docs/screenshots/01_volume_raw.png`. Take it in **Catalog > workspace > smogwatch > Volumes > raw**, showing the files.
+
+**If the notebook fails** with a connection error, timeout or `NameResolutionError`: Free Edition is blocking outbound internet to Open-Meteo. In that case:
+
+1. On the laptop run `.venv/bin/python src/ingest.py`. It writes the same 80 files to data/raw in about 4 minutes.
+2. In Databricks go to **Catalog > workspace > smogwatch > Volumes > raw > Upload to this volume** and drag in all 80 files.
+3. Run 00_ingest again. It skips files that already exist and just prints the counts.
+4. Write in R01 that you used the fallback. It is a good point for the lessons slide.
+
+---
+
+## 4. Databricks: pipeline, checks, model, Job, dashboard, export
+
+### 4.1 Run the notebooks one by one
+
+Open each notebook, attach **Serverless**, **Run all**, and copy the printed output into the results file listed below.
 
 | Notebook | What it does | Expect | Save output to |
 | --- | --- | --- | --- |
-| 01_bronze | Reads all CSVs as strings, adds load_ts and source_file, writes brz_aq and brz_wx | Two counts printed, aq then wx | results/R02_bronze.txt |
+| 01_bronze | Reads all CSVs as strings, adds load_ts and source_file, writes brz_aq and brz_wx | Two counts, equal to R01 | results/R02_bronze.txt |
 | 02_silver | Casts types, drops duplicates, inner join on city and hour, negative PM2.5 to null, writes slv_hourly partitioned by city | One count | results/R03_silver.txt |
-| 03_gold | Daily aggregates per city, unhealthy flag (US AQI 151 or above), next-day label, writes gld_daily_city; last cell is the winter query | One count plus a table of city, season, unhealthy days, avg PM2.5 | results/R04_gold.txt (copy the table too, or download it as CSV from the result's download icon and save as results/R04_winter.csv) |
+| 03_gold | Daily aggregates per city, unhealthy flag (US AQI 151 or above), next-day label, writes gld_daily_city; last cell is the winter query | One count plus a table of city, season, unhealthy days, avg PM2.5 | results/R04_gold.txt (also download the table as CSV from the result's download icon, saved as results/R04_winter.csv) |
 | 04_ml | MLlib logistic regression vs "tomorrow equals today" baseline, time split at 2025-07-01 | train and test counts, two lines with precision, recall, AUC | results/R05_ml.txt |
 | 05_checks | Checks T1 to T6 | 7 lines PASS, "gold rows (for T7): N", "7/7 passed" | results/R06_checks.txt |
 | 06_export | Writes three CSVs to a new `exports` volume | three file names with row counts, and the increment start date | results/R07_export.txt |
@@ -159,7 +143,7 @@ If **04_ml** fails with an error about MLlib or `pyspark.ml` not being supported
 - `docs/screenshots/02_catalog_tables.png`: Catalog > workspace > smogwatch showing the five tables and two volumes.
 - `docs/screenshots/03_checks.png`: the output of 05_checks.
 
-### 4.6 Look at a table's Delta history (for the "platform features" slide)
+### 4.2 Look at a table's Delta history (for the "platform features" slide)
 
 In the SQL Editor run:
 
@@ -172,33 +156,37 @@ DESCRIBE HISTORY lists every write as a version, so you can say time travel exis
 
 **Screenshot:** `docs/screenshots/04_delta_history.png`.
 
-### 4.7 Create the Job
+### 4.3 Create the Job
 
 1. Sidebar: **Jobs & Pipelines > Create > Job**.
 2. Name the job `smogwatch_pipeline`.
 3. Add the first task:
-   - Task name: `bronze`
+   - Task name: `ingest`
    - Type: Notebook
    - Source: Workspace
-   - Path: smogwatch/01_bronze
+   - Path: smogwatch/00_ingest
    - Compute: Serverless
-4. Click **Add task > Notebook** and add `silver` (path 02_silver), with **Depends on** set to `bronze`.
-5. Add `gold` (03_gold), depends on `silver`.
-6. Add `checks` (05_checks), depends on `gold`. The checks notebook ends with an assert, so the Job turns red if any check fails.
 
-This gives four tasks that run one after another, which stays inside the Free Edition limit of 5 concurrent tasks. Keep the ML and export notebooks out of the Job: they are analysis and hand-off steps, not part of the refresh.
+   It skips files that already exist, so on a rerun it only checks the volume. If you used the laptop fallback in 3.3, leave this task out and start the Job at bronze.
+4. Click **Add task > Notebook** and add `bronze` (01_bronze), with **Depends on** set to `ingest`.
+5. Add `silver` (02_silver), depends on `bronze`.
+6. Add `gold` (03_gold), depends on `silver`.
+7. Add `checks` (05_checks), depends on `gold`. The checks notebook ends with an assert, so the Job turns red if any check fails.
+8. Add `export` (06_export), depends on `checks`. The export only runs when the checks pass.
+
+This gives six tasks in a chain. They run one at a time, which stays inside the Free Edition limit of 5 concurrent tasks. Keep ML and EDA out of the Job: they are analysis, not part of the refresh.
 
 Then:
 
-7. Click **Run now**. Wait for all four tasks to turn green, which takes a few minutes.
-8. Add a schedule: in the right panel go to **Schedules & Triggers > Add trigger > Scheduled**. Switch to the advanced (cron) view and set a time about 10 minutes from now, time zone Asia/Karachi. Save.
-9. After the scheduled run finishes, open the trigger and click **Pause**, so it does not keep running.
+9. Click **Run now**. Wait for all six tasks to turn green, which takes a few minutes.
+10. Add a schedule: in the right panel go to **Schedules & Triggers > Add trigger > Scheduled**. Switch to the advanced (cron) view and set a time about 10 minutes from now, time zone Asia/Karachi. Save.
+11. After the scheduled run finishes, open the trigger and click **Pause**, so it does not keep running.
 
 **Screenshots:**
 - `docs/screenshots/05_job_graph.png`: the task graph.
 - `docs/screenshots/06_job_runs.png`: the Runs tab showing the manual run and the scheduled run, both green.
 
-### 4.8 Build the Databricks dashboard
+### 4.4 Build the Databricks dashboard
 
 1. Sidebar: **Dashboards > Create dashboard**. Name it `Smog Watch`.
 2. Open the **Data** tab. Click **Create from SQL** for each dataset below and name it as shown.
@@ -257,7 +245,7 @@ Add a text widget with a title and one line saying the data is CAMS modelled est
 
 **Screenshot:** `docs/screenshots/07_dashboard.png`, the whole dashboard. If there is an export to PDF option, save that too as `docs/screenshots/07_dashboard.pdf`.
 
-### 4.9 Storage and timing comparison (Phase 6)
+### 4.5 Storage and timing comparison (Phase 6)
 
 In the SQL Editor, run each pair and note the duration shown under the results.
 
@@ -281,18 +269,18 @@ Run each timing query twice and use the second run, because the first one warms 
 
 Write `results/R10_storage.txt` with:
 - sizeInBytes and numFiles for the four tables
-- the raw size from `du -sh data/raw` (already in R01)
+- the raw CSV size printed at the end of 00_ingest (already in R01)
 - the two query durations
 
-### 4.10 Export gold for Snowflake, Postgres and Power BI
+### 4.6 Download the gold export
 
-You already ran 06_export in 4.5. Now:
+06_export already ran in 4.1 and in the Job. The CSVs have to leave the platform here, because Snowflake, Postgres and Power BI need them as files.
 
 1. Go to **Catalog > workspace > smogwatch > Volumes > exports**.
 2. Download all three files:
    - `gld_daily_city.csv`: everything except the last 30 days, for the first Snowflake load.
    - `gld_daily_city_increment.csv`: the last 30 days, for the stream and task demo.
-   - `gld_daily_city_full.csv`: everything, for Postgres, the EDA and the Power BI fallback.
+   - `gld_daily_city_full.csv`: everything, for Postgres and the Power BI fallback.
 3. Put them in `data/gold/` in the repo:
 
 ```bash
@@ -303,51 +291,51 @@ wc -l data/gold/*.csv >> results/R07_export.txt
 
 4. Copy `gld_daily_city_full.csv` to the Windows PC too (USB, Google Drive, or download it there from the same volume page). It is the fallback if Power BI cannot connect to Snowflake.
 
-### 4.11 Keep the winter result for the dashboard and report
+### 4.7 Keep the winter result for the dashboard and report
 
-If you did not already save it in 4.5, rerun the last cell of 03_gold and download the result as CSV to `results/R04_winter.csv`.
+If you did not already save it in 4.1, rerun the last cell of 03_gold and download the result as CSV to `results/R04_winter.csv`.
 
-### 4.12 Fallback: run everything locally
+### 4.8 Fallback: run everything locally
 
-If Databricks is down or a quota runs out, the same notebooks run on local Spark and Delta:
+Only use this if Databricks is down or a quota runs out. The same notebooks run on local Spark and Delta. This needs Java 17 or 21, because Fedora's Java 25 makes PySpark fail with `JAVA_GATEWAY_EXITED`. A JDK 21 is already at `~/.local/jdk21`; on a fresh machine run `conda create -y -p ~/.local/jdk21 -c conda-forge openjdk=21`.
 
 ```bash
+.venv/bin/pip install -r requirements-fallback.txt
 export JAVA_HOME=~/.local/jdk21 PATH=~/.local/jdk21/bin:$PATH
 .venv/bin/python src/local_pipeline.py --fresh
 ```
 
-This writes Delta tables to data/local_delta and the three gold CSVs to data/gold, and prints the same outputs as 4.5. If you use this route, tell me, because the report has to say so.
+This covers everything from ingest to EDA:
+- Ingest writes to data/raw.
+- Delta tables go to data/local_delta.
+- The gold CSVs and figures go to data/gold.
+- Every notebook's output prints to the terminal.
+
+If you use this route, tell me, because the report has to say so.
 
 ---
 
-## 5. EDA notebook (Linux)
+## 5. EDA notebook (Databricks)
 
-This needs `data/raw` and `data/gold/gld_daily_city_full.csv`.
+1. Open **07_eda**, attach Serverless and click **Run all**.
 
-```bash
-.venv/bin/python src/build_eda.py --run
-```
+It reads slv_hourly and gld_daily_city. Spark does the heavy aggregation (summary statistics, missing values, IQR percentiles per city, month by city means, unhealthy days per season). Only small results and a sample come back to pandas for the charts and the tests.
 
-This builds `src/eda.ipynb`, runs it, and writes five charts to `docs/figures/`:
-- PM2.5 distribution
-- box plot by city
-- correlation heatmap
-- month by city heatmap
-- unhealthy days per winter
+**It shows:**
+- the summary table and missing value percentages
+- PM2.5 distribution (raw and log) and its skew
+- IQR fence and percent of hours above it, per city, with a box plot
+- Spearman correlation of PM2.5 with wind, humidity, temperature and rain, for all months and for November to January
+- Lahore against Karachi in November: medians, means, Mann-Whitney U, Welch t-test, Cliff's delta
+- month by city heatmap of mean PM2.5
+- unhealthy days per smog season
 
-It also prints:
-- summary statistics and missing values
-- IQR outlier rates per city
-- Spearman correlations for winter
-- the Mann-Whitney and Welch tests for Lahore against Karachi in November, with Cliff's delta
+The five charts are also written to **Volumes > exports > figures**.
 
-To look at it interactively:
-
-```bash
-.venv/bin/jupyter notebook src/eda.ipynb
-```
-
-Nothing to copy by hand: I read the executed notebook and the figures from the repo.
+2. Save the evidence:
+   - Use **File > Export > HTML** on the notebook (this keeps all outputs) and save it as `results/R08_eda.html`.
+   - Download the five PNGs from **exports > figures** into `docs/figures/`.
+   - Do the same HTML export for 04_ml (or 04_ml_sklearn) and 05_checks, saved as `results/R05_ml.html` and `results/R06_checks.html`. Then I have the exact outputs as Databricks printed them.
 
 ---
 
@@ -454,7 +442,7 @@ Resume the task (`ALTER TASK T_MERGE_DAILY RESUME;`) before the demo. Power BI r
 
 ---
 
-## 7. Postgres cross-check (Linux)
+## 7. Postgres cross-check (laptop)
 
 Postgres stands in for a managed cloud database (Azure SQL, Amazon RDS). Fedora has podman, and the script uses podman, docker, or a conda postgres, whichever it finds.
 
@@ -605,21 +593,23 @@ This proves the serving chain works. Either do it now, or do it in the live demo
 
 ---
 
-## 9. Kafka replay demo (optional, Linux)
+## 9. Kafka replay demo (optional, laptop)
 
-1. Start Kafka with podman (or docker with the same arguments):
+1. The producer replays one raw file. Download `aq_lahore_2025.csv` from **Catalog > workspace > smogwatch > Volumes > raw** and put it in `data/raw/` on the laptop.
+
+2. Start Kafka with podman (or docker with the same arguments):
 
 ```bash
 podman run -d --name kafka -p 9092:9092 docker.io/apache/kafka:3.8.0
 ```
 
-2. Terminal 1:
+3. Terminal 1:
 
 ```bash
 .venv/bin/python streaming/consumer.py
 ```
 
-3. Terminal 2:
+4. Terminal 2:
 
 ```bash
 .venv/bin/python streaming/producer.py --interval 0.2
@@ -631,7 +621,7 @@ podman run -d --name kafka -p 9092:9092 docker.io/apache/kafka:3.8.0
 
 **Screenshot:** `docs/screenshots/14_kafka.png`, with both terminals side by side.
 
-4. Stop Kafka when done:
+5. Stop Kafka when done:
 
 ```bash
 podman stop kafka
@@ -653,7 +643,7 @@ DROP TABLE IF EXISTS workspace.smogwatch.gld_daily_city;
 SHOW TABLES IN workspace.smogwatch;   -- empty
 ```
 
-2. Open the Job and click **Run now**. All four tasks must go green. The checks task must print 7/7 again.
+2. Open the Job and click **Run now**. All tasks must go green. The checks task must print 7/7 again.
 
 **Screenshot:** `docs/screenshots/15_clean_rerun.png`, showing the run with the checks output.
 
@@ -677,7 +667,7 @@ Look at every screenshot before you add it: no account URL with a password, no t
 
 ### 11.2 Shut everything down
 
-- **Databricks:** the Job schedule should already be paused (4.7). Nothing else runs on its own.
+- **Databricks:** the Job schedule should already be paused (4.3). Nothing else runs on its own.
 - **Snowflake:**
 
 ```sql
@@ -709,14 +699,15 @@ When you are done, tell me "results are in". I will read these from the repo, wr
 
 | ID | File | From step |
 | --- | --- | --- |
-| R01 | results/R01_ingest.txt | 3 |
-| R02 | results/R02_bronze.txt | 4.5 |
-| R03 | results/R03_silver.txt | 4.5 |
-| R04 | results/R04_gold.txt and R04_winter.csv | 4.5, 4.11 |
-| R05 | results/R05_ml.txt (say which notebook) | 4.5 |
-| R06 | results/R06_checks.txt | 4.5 |
-| R07 | results/R07_export.txt | 4.5, 4.10 |
-| R10 | results/R10_storage.txt | 4.9 |
+| R01 | results/R01_ingest.txt (say if you used the laptop fallback) | 3.3 |
+| R02 | results/R02_bronze.txt | 4.1 |
+| R03 | results/R03_silver.txt | 4.1 |
+| R04 | results/R04_gold.txt and R04_winter.csv | 4.1, 4.7 |
+| R05 | results/R05_ml.txt (say which notebook) | 4.1 |
+| R06 | results/R06_checks.txt | 4.1 |
+| R07 | results/R07_export.txt | 4.1, 4.6 |
+| R08 | results/R08_eda.html and docs/figures/*.png | 5 |
+| R10 | results/R10_storage.txt | 4.5 |
 | R11 | results/R11_snowflake.txt (counts, task history, credits) | 6.4 to 6.7 |
 | R12 | results/R12_validate_snowflake.txt | 6.6 |
 | R13 | results/R13_postgres.txt | 7 |
@@ -724,7 +715,7 @@ When you are done, tell me "results are in". I will read these from the repo, wr
 | R16 | results/R16_clean_rerun.txt | 10 |
 | R17 | results/R17_secrets.txt | 11.1 |
 | R18 | results/R18_lessons.txt | 11.4 |
-| EDA | src/eda.ipynb (executed) and docs/figures/*.png | 5 |
+| HTML | results/R05_ml.html, results/R06_checks.html | 5 |
 | Screens | docs/screenshots/01 to 16 | throughout |
 | PBIX | powerbi/smogwatch.pbix | 8.10 |
 
@@ -752,7 +743,7 @@ Prepare beforehand:
 
 | Time | Action | What you say |
 | --- | --- | --- |
-| 0:00 | Databricks Job page, click Run now | Four notebook tasks, bronze to checks, on serverless |
+| 0:00 | Databricks Job page, click Run now | Six notebook tasks, ingest to export, all on serverless |
 | 0:45 | Catalog: brz_aq (strings), slv_hourly (typed), gld_daily_city | Bronze keeps the raw shape, silver is clean, gold is the business table |
 | 1:30 | Open the checks task output | 7 of 7 checks pass; T3 compares Spark with pandas on the raw file |
 | 2:15 | Dashboard | Faisalabad, Lahore, Multan lead every winter (or whatever your numbers say) |
@@ -786,16 +777,18 @@ Backup: record the whole demo the day before with OBS or the Fedora screen recor
 
 ### Architecture
 
-Open-Meteo APIs -> src/ingest.py -> data/raw CSV -> Databricks volume -> Bronze Delta -> Silver Delta -> Gold Delta -> (a) Databricks dashboard, (b) gold CSV -> Snowflake STG_DAILY -> stream + task -> CUR_DAILY -> Power BI, (c) gold CSV -> Postgres.
+Open-Meteo APIs -> 00_ingest (Databricks) -> raw volume -> Bronze Delta -> Silver Delta -> Gold Delta -> (a) Databricks dashboard, (b) gold CSV -> Snowflake STG_DAILY -> stream + task -> CUR_DAILY -> Power BI, (c) gold CSV -> Postgres.
 
 | Layer | Object | Format | Refresh |
 | --- | --- | --- | --- |
 | Source | Open-Meteo air quality (CAMS) and historical weather (ERA5) | JSON | Batch, rerun ingest to top up |
-| Raw | data/raw and volume workspace.smogwatch.raw | CSV, untouched | |
-| Bronze | brz_aq, brz_wx: strings plus load_ts, source_file | Delta | Job task 1 |
-| Silver | slv_hourly: typed, deduplicated, joined, partitioned by city | Delta | Job task 2 |
-| Gold | gld_daily_city: daily per city, unhealthy, unhealthy_next | Delta | Job task 3 |
-| Checks | 05_checks, T1 to T6 | | Job task 4 |
+| Raw | volume workspace.smogwatch.raw, written by 00_ingest | CSV, untouched | Job task 1 |
+| Bronze | brz_aq, brz_wx: strings plus load_ts, source_file | Delta | Job task 2 |
+| Silver | slv_hourly: typed, deduplicated, joined, partitioned by city | Delta | Job task 3 |
+| Gold | gld_daily_city: daily per city, unhealthy, unhealthy_next | Delta | Job task 4 |
+| Export | three CSVs in volume exports | CSV | Job task 6 |
+| Analysis | 04_ml, 07_eda | notebook | on demand |
+| Checks | 05_checks, T1 to T6 | | Job task 5 |
 | Serve | Databricks dashboard; Snowflake CUR_DAILY; Power BI; Postgres copy | SQL | Snowflake task every 5 min when the stream has data |
 
 Naming: snake_case. brz_, slv_, gld_ in Databricks. STG_, CUR_ in Snowflake.
@@ -820,7 +813,7 @@ Naming: snake_case. brz_, slv_, gld_ in Databricks. STG_, CUR_ in Snowflake.
 | Free tier only | docs/costs.md, R11 credits |
 | Public data, cited | LICENSE-DATA.md, README |
 | Centred on one platform | Databricks: notebooks, Job, dashboard, Delta |
-| Ingest, store, process, serve | R01 to R07, dashboard, Snowflake, Power BI |
+| Ingest, store, process, serve | R01 to R08, dashboard, Snowflake, Power BI |
 | Phase 1 learn | notes/phase1.md |
 | Phase 2 design | docs/architecture.png, section 15 |
 | Phase 3 ingest and store, row counts | R01, R02, T1 |
