@@ -14,7 +14,7 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NOTEBOOKS = ["01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py"]
+NOTEBOOKS = ["01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py", "05_checks.py", "06_export.py"]
 
 
 def get_spark(warehouse):
@@ -42,9 +42,10 @@ def register_existing(spark, warehouse):
                       f"USING delta LOCATION '{table}'")
 
 
-def localise(src, raw_dir):
+def localise(src, raw_dir, export_dir):
     src = src.replace('CAT = "workspace"', 'CAT = "spark_catalog"')
     src = src.replace('base = f"/Volumes/{CAT}/{SCH}/raw"', f'base = "{raw_dir}"')
+    src = src.replace('out = f"/Volumes/{CAT}/{SCH}/exports"', f'out = "{export_dir}"')
     src = re.sub(r'^spark\.sql\(f"CREATE VOLUME.*\n', "", src, flags=re.M)
     return src
 
@@ -63,6 +64,7 @@ def cells(src):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--raw", default=str(ROOT / "data/raw"))
+    p.add_argument("--exports", default=str(ROOT / "data/gold"))
     p.add_argument("--warehouse", default=str(ROOT / "data/local_delta"))
     p.add_argument("--fresh", action="store_true", help="delete the local warehouse first")
     p.add_argument("--only", nargs="*", default=NOTEBOOKS)
@@ -73,7 +75,7 @@ def main():
     spark.sparkContext.setLogLevel("ERROR")
     for name in a.only:
         print(f"== {name}")
-        src = localise((ROOT / "databricks" / name).read_text(), a.raw)
+        src = localise((ROOT / "databricks" / name).read_text(), a.raw, a.exports)
         scope = {"spark": spark}
         for code in cells(src):
             exec(code, scope)
