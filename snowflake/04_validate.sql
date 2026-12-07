@@ -1,3 +1,5 @@
+USE ROLE ACCOUNTADMIN;
+USE WAREHOUSE SMOGWATCH_WH;
 -- Same validation queries on Databricks, Snowflake and Postgres.
 -- Replace SMOGWATCH_DB.CORE.CUR_DAILY with the table name of the system being checked.
 
