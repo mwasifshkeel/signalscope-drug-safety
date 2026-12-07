@@ -1,252 +1,831 @@
-# Smog & Heat Watch Pakistan: Detailed Implementation Plan (v3)
+# Smog and Heat Watch Pakistan: Runbook
 
-Written 6 Dec 2026. Replaces v1 and v2. Everything here is free: no card, no AWS, no Azure.
+How to take this repo from code to a working project in one day, and what to save along the way so the final report can be written from your own results.
 
-## 1. Decisions
+Two machines are involved:
 
-| Question | Answer |
-| --- | --- |
-| Primary platform (the one the project is centred on) | Databricks Free Edition, with PySpark and Delta Lake. It is on the guide's approved list |
-| Is Snowflake used? | Yes, as the supporting warehouse for course Project 2 (serving layer, Streams and Tasks). Its trial uses free credits ($400, 30 days) and needs no card, so it cannot bill you. Sign up at the start of Week 16, not earlier |
-| AWS / Azure | Not used. AWS S3 and Azure SQL appear only as "production equivalents" on the architecture slide. PostgreSQL in Docker covers the Project 3 database step |
-| Dashboards | Power BI Desktop (Windows) or Plotly/Streamlit |
-| Streaming (Week 12 topic) | Optional local Kafka replay demo |
+- **Linux laptop** (this repo): ingest, local checks, Postgres, EDA, Kafka, and the browser for Databricks and Snowflake.
+- **Windows PC**: Power BI Desktop only.
 
-If you want zero credit use of any kind, delete the Snowflake steps (section 6.5). The project still meets the guide.
+Nothing here needs a card. Databricks Free Edition has quotas instead of a bill. The Snowflake trial runs on free credits.
 
-## 2. Criteria checklist (from your Project Guide)
+## 0. Today at a glance
 
-I only have the guide you uploaded. Your LMS Project page (the link in your lesson plan) may have a marking rubric I cannot see: compare this table with it.
-
-| Requirement in guide | How this plan meets it | Evidence to keep |
+| Block | Step | Time |
 | --- | --- | --- |
-| Individual work, unique platform + idea | Databricks + Pakistan smog/weather question. Confirm with instructor that nobody else has it | Email/message from instructor |
-| Free tier only, stay inside limits | Databricks Free Edition, local Spark, Docker, Snowflake no-card trial | Cost table showing $0 |
-| Public or synthetic data only | Open-Meteo public APIs, no personal data | Source and licence in README |
-| Centred on one platform | Databricks does ingest-to-gold processing, jobs and dashboard | Architecture diagram |
-| All four stages: ingest, store, process, serve | Ingest script, Delta tables, PySpark transforms, SQL dashboard + Snowflake + Power BI | Section 6 outputs |
-| Phase 1 learn: getting-started note, billing safety, one official tutorial, comparison note | Databricks Free Edition quick start; no card so no billing; 1-page comparison vs Snowflake/AWS/Azure | notes/phase1.md |
-| Phase 2 design: diagram, exact services, formats, schedule, security, naming | Section 4 | docs/architecture.png |
-| Phase 3 ingest/store: raw copy, layered storage, row counts | data/raw plus Bronze Delta | count check output |
-| Phase 4 transform: clean, business logic, platform features, automation | Silver, Gold, Delta, Databricks Job, Snowflake Task | job run history screenshot |
-| Phase 5 serve/validate: 3 or more queries, quality checks, clean end-to-end run | Section 7 | tests table with pass/fail |
-| Phase 6 optimise, secure, shut down, lessons | Section 8 | cost table, secrets scan, lessons.md |
-| Docs: naming, repeatable README, no secrets, cite datasets/tutorials | Section 9 | README checked by a classmate |
-| Presentation 12 to 15 min + 5 min Q&A + live demo | Section 10 | Slides and script |
+| 1 | Local setup and ingest (sections 2 and 3) | 30 min |
+| 2 | Databricks: upload, notebooks, Job, dashboard, export (section 4) | 2 h |
+| 3 | EDA notebook (section 5) | 15 min |
+| 4 | Snowflake: setup, stream, task, two loads (section 6) | 1 h |
+| 5 | Postgres cross-check (section 7) | 15 min |
+| 6 | Power BI on Windows (section 8) | 1.5 h |
+| 7 | Kafka demo, optional (section 9) | 30 min |
+| 8 | Clean rerun, shutdown, secrets scan (sections 10 and 11) | 30 min |
+| 9 | Send me the results (section 12) | 15 min |
 
-## 3. Repo layout (commit at the end of every phase)
-
-```
-smogwatch/
-  README.md  LICENSE-DATA.md  .gitignore  requirements.txt
-  notes/phase1.md  notes/lessons.md
-  docs/architecture.png  docs/costs.md
-  src/ingest.py  src/quality_checks.py  src/eda.ipynb
-  databricks/01_bronze.py  02_silver.py  03_gold.py  04_ml.py
-  snowflake/01_setup.sql  02_load.sql  03_stream_task.sql  04_validate.sql
-  streaming/producer.py  streaming/consumer.py   (optional)
-  data/raw/   (CSV, untouched; git-ignored if large)
-  data/gold/  (gld_daily_city.csv, small)
-```
-
-## 4. Architecture
-
-Open-Meteo APIs -> src/ingest.py (laptop) -> data/raw CSVs (untouched) -> Databricks volume -> Bronze Delta -> Silver Delta -> Gold Delta -> (a) Databricks SQL dashboard, (b) gold CSV -> Snowflake staging table -> Stream + Task -> curated table -> Power BI.
-
-| Layer | Service / feature | Format | Schedule |
-| --- | --- | --- | --- |
-| Source | Open-Meteo Air Quality + Historical Weather | JSON | Batch, once, plus a monthly top-up |
-| Raw store | Local folder + Databricks volume | CSV | - |
-| Bronze | Delta tables brz\_aq, brz\_wx (all strings, plus load\_ts, source\_file) | Delta | Job task 1 |
-| Silver | slv\_hourly: typed, deduplicated, joined | Delta, partitioned by city | Job task 2 |
-| Gold | gld\_daily\_city, gld\_next\_day | Delta | Job task 3 |
-| Serve | Databricks SQL dashboard; Snowflake CUR\_DAILY; Power BI | Delta / SQL | Snowflake Task every 5 min when stream has data |
-
-Security: no API keys exist (Open-Meteo needs none). Snowflake password goes in a local .env file that is in .gitignore, never in code or screenshots. Naming: snake\_case; prefixes brz\_, slv\_, gld\_ in Databricks; STG\_, CUR\_ in Snowflake.
-
-## 5. Week-by-week plan
-
-| Course week | Tasks (hours) | Done when |
-| --- | --- | --- |
-| 10 | Create Git repo and folder layout (1). Run smoke test (0.5). Write ingest.py for one city, one year (2) | One CSV per source exists |
-| 11 | Extend ingest to 8 cities x 2022-2026, retries and 1 s delay (2). Run local PySpark to read all CSVs (2) | 16 city-source groups downloaded, row counts logged |
-| 12 | Optional Kafka replay: producer sends Nov 2025 Lahore rows hour by hour, consumer computes a rolling 24 h PM2.5 mean (4) | Live numbers on screen |
-| 13 | Phase 1 note (2). Architecture diagram (2). Fix research questions and thresholds (1) | docs/architecture.png committed |
-| 14 | quality\_checks.py with the 6 rules in section 7 (3). Security and secrets check (1) | Script prints PASS/FAIL |
-| 15 (Project 1) | EDA and statistics in notebook (6): describe, missing values, distributions, outliers (IQR), correlation matrix PM2.5 vs wind/humidity/temperature, Welch t-test or Mann-Whitney for Lahore vs Karachi November, month-by-city heatmap | 4 charts plus written findings |
-| 16 (Project 2) start | Sign up Databricks (0.5). Upload CSVs to a volume (1). Bronze, Silver, Gold notebooks (5). Job with 3 tasks (1). Then Snowflake sign-up, setup, load, Stream + Task (4). Power BI report, 3 pages (3) | Job runs green; Snowflake task merges a test file |
-| 17 (Project 3) | PostgreSQL in Docker; load gold; rerun validation queries and compare counts with Databricks and Snowflake (4). Optional MLlib model (3). Dashboard polish (2) | Same numbers in three systems |
-| 18 | Clean end-to-end rerun from empty schemas (2). README test by a classmate (1). Slides, rehearsal x2 (4). Cost table and teardown (1) | Ready to present |
-
-## 6. Implementation details
-
-### 6.1 Ingest (src/ingest.py)
-
-```python
-import requests, time, pandas as pd, pathlib
-CITIES={"lahore":(31.5497,74.3436),"faisalabad":(31.4504,73.1350),"multan":(30.1575,71.5249),"islamabad":(33.6844,73.0479),"rawalpindi":(33.5651,73.0169),"peshawar":(34.0151,71.5249),"karachi":(24.8607,67.0011),"quetta":(30.1798,66.9750)}
-AQ=("https://air-quality-api.open-meteo.com/v1/air-quality","pm2_5,pm10,nitrogen_dioxide,ozone,dust,aerosol_optical_depth,us_aqi","aq")
-WX=("https://archive-api.open-meteo.com/v1/archive","temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m","wx")
-out=pathlib.Path("data/raw"); out.mkdir(parents=True,exist_ok=True)
-for url,hourly,tag in (AQ,WX):
-  for city,(lat,lon) in CITIES.items():
-    for y in range(2022,2027):
-      s=f"{y}-08-01" if (tag=="aq" and y==2022) else f"{y}-01-01"
-      e="2026-11-30" if y==2026 else f"{y}-12-31"
-      f=out/f"{tag}_{city}_{y}.csv"
-      if f.exists(): continue
-      for attempt in range(4):
-        r=requests.get(url,params=dict(latitude=lat,longitude=lon,start_date=s,end_date=e,hourly=hourly,timezone="Asia/Karachi"),timeout=90)
-        if r.status_code==200: break
-        time.sleep(5*(attempt+1))
-      r.raise_for_status()
-      df=pd.DataFrame(r.json()["hourly"]); df.insert(0,"city",city); df.to_csv(f,index=False); time.sleep(1)
-```
-
-This makes 80 calls, far under the 10,000 per day limit. Times come back as local Karachi time because of the timezone parameter, so no conversion is needed later. Weather starts 2022-01-01 and the join will keep only the overlap with air quality.
-
-### 6.2 Bronze (databricks/01\_bronze.py)
-
-Check your catalog name in the Catalog explorer first (it may differ from "workspace"). Upload data/raw files into a volume through the UI.
-
-```python
-from pyspark.sql import functions as F
-CAT="workspace"; SCH="smogwatch"
-spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CAT}.{SCH}")
-spark.sql(f"CREATE VOLUME IF NOT EXISTS {CAT}.{SCH}.raw")
-base=f"/Volumes/{CAT}/{SCH}/raw"
-for tag in ("aq","wx"):
-  df=(spark.read.option("header",True).csv(f"{base}/{tag}_*.csv")
-      .withColumn("load_ts",F.current_timestamp()).withColumn("source_file",F.col("_metadata.file_path")))
-  df.write.mode("overwrite").format("delta").saveAsTable(f"{CAT}.{SCH}.brz_{tag}")
-  print(tag, df.count())
-```
-
-No inferSchema on purpose: Bronze keeps everything as strings, exactly as received.
-
-### 6.3 Silver and Gold (02\_silver.py, 03\_gold.py)
-
-```python
-from pyspark.sql import functions as F, Window
-aq=spark.table(f"{CAT}.{SCH}.brz_aq"); wx=spark.table(f"{CAT}.{SCH}.brz_wx")
-def typed(df,cols): 
-  return df.select("city",F.to_timestamp("time").alias("ts"),*[F.col(c).cast("double").alias(c) for c in cols])
-aqc=typed(aq,["pm2_5","pm10","nitrogen_dioxide","ozone","dust","aerosol_optical_depth","us_aqi"]).dropDuplicates(["city","ts"])
-wxc=typed(wx,["temperature_2m","relative_humidity_2m","precipitation","wind_speed_10m","wind_direction_10m"]).dropDuplicates(["city","ts"])
-s=(aqc.join(wxc,["city","ts"],"inner")
-   .withColumn("pm2_5",F.when(F.col("pm2_5")<0,None).otherwise(F.col("pm2_5"))))
-s.write.mode("overwrite").partitionBy("city").format("delta").saveAsTable(f"{CAT}.{SCH}.slv_hourly")
-
-d=(s.withColumn("d",F.to_date("ts")).groupBy("city","d").agg(
-  F.avg("pm2_5").alias("pm25_mean"),F.max("pm2_5").alias("pm25_max"),F.max("us_aqi").alias("aqi_max"),
-  F.avg("wind_speed_10m").alias("wind_mean"),F.avg("relative_humidity_2m").alias("rh_mean"),
-  F.min("temperature_2m").alias("t_min"),F.sum("precipitation").alias("rain_sum"),F.count("*").alias("n_hours"))
-  .withColumn("unhealthy",(F.col("aqi_max")>=151).cast("int")))
-w=Window.partitionBy("city").orderBy("d")
-d=d.withColumn("unhealthy_next",F.lead("unhealthy").over(w))
-d.write.mode("overwrite").format("delta").saveAsTable(f"{CAT}.{SCH}.gld_daily_city")
-```
-
-US AQI 151 is the start of the "Unhealthy" band in the US scale; cite the US EPA AQI document in your README and confirm the number there. The final lead() row of each city is null: drop it before training.
-
-Gold query for the winter story (also the dashboard tile):
-
-```sql
-SELECT city, CASE WHEN month(d)>=10 THEN year(d) ELSE year(d)-1 END AS season,
-       SUM(unhealthy) AS unhealthy_days, ROUND(AVG(pm25_mean),1) AS avg_pm25
-FROM workspace.smogwatch.gld_daily_city WHERE month(d) IN (10,11,12,1)
-GROUP BY 1,2 ORDER BY season, unhealthy_days DESC;
-```
-
-### 6.4 Job automation and optional ML
-
-- Create a Databricks Job with three notebook tasks (bronze -> silver -> gold), run it manually and once on a schedule, screenshot the run history. Keep to the 5 concurrent task limit (you only use 1 at a time).
-- ML (04\_ml.py): features pm25\_mean, wind\_mean, rh\_mean, t\_min, rain\_sum plus yesterday's unhealthy flag; label unhealthy\_next. Time-based split: train before 2025-07-01, test after. Compare MLlib LogisticRegression with a baseline that predicts tomorrow = today. Report precision, recall and AUC. Do not random-split: that leaks the future.
-
-### 6.5 Snowflake (supporting; start of Week 16)
-
-Export gld\_daily\_city from Databricks (about 12,000 rows, small enough to download from the UI) as data/gold/gld\_daily\_city.csv. Split the last month into a second file for the incremental demo.
-
-```sql
-CREATE DATABASE SMOGWATCH_DB; CREATE SCHEMA SMOGWATCH_DB.CORE;
-CREATE WAREHOUSE SMOGWATCH_WH WAREHOUSE_SIZE='XSMALL' AUTO_SUSPEND=60 AUTO_RESUME=TRUE INITIALLY_SUSPENDED=TRUE;
-USE SCHEMA SMOGWATCH_DB.CORE;
-CREATE TABLE STG_DAILY (city STRING, d DATE, pm25_mean FLOAT, pm25_max FLOAT, aqi_max FLOAT, wind_mean FLOAT, rh_mean FLOAT, t_min FLOAT, rain_sum FLOAT, n_hours INT, unhealthy INT, unhealthy_next INT);
-CREATE TABLE CUR_DAILY LIKE STG_DAILY;
-CREATE STREAM STG_DAILY_STRM ON TABLE STG_DAILY;
-CREATE TASK T_MERGE_DAILY WAREHOUSE=SMOGWATCH_WH SCHEDULE='5 MINUTE' WHEN SYSTEM$STREAM_HAS_DATA('STG_DAILY_STRM') AS
- MERGE INTO CUR_DAILY t USING (SELECT * EXCLUDE (METADATA$ACTION,METADATA$ISUPDATE,METADATA$ROW_ID) FROM STG_DAILY_STRM WHERE METADATA$ACTION='INSERT') s
- ON t.city=s.city AND t.d=s.d
- WHEN MATCHED THEN UPDATE SET pm25_mean=s.pm25_mean, pm25_max=s.pm25_max, aqi_max=s.aqi_max, wind_mean=s.wind_mean, rh_mean=s.rh_mean, t_min=s.t_min, rain_sum=s.rain_sum, n_hours=s.n_hours, unhealthy=s.unhealthy, unhealthy_next=s.unhealthy_next
- WHEN NOT MATCHED THEN INSERT VALUES (s.city,s.d,s.pm25_mean,s.pm25_max,s.aqi_max,s.wind_mean,s.rh_mean,s.t_min,s.rain_sum,s.n_hours,s.unhealthy,s.unhealthy_next);
-ALTER TASK T_MERGE_DAILY RESUME;
-```
-
-Load the first file into STG\_DAILY through Snowsight (Data > Add data > Load data into a table). Check CUR\_DAILY after 5 minutes. For the demo, load the second file and show the stream and task picking it up. The Snowflake SQL above is untested here; if a statement errors, check the current docs for CREATE STREAM and CREATE TASK syntax. When finished: ALTER TASK T\_MERGE\_DAILY SUSPEND; ALTER WAREHOUSE SMOGWATCH\_WH SUSPEND. Official tutorial for Phase 1: https://docs.snowflake.com/en/user-guide/data-load-internal-tutorial
-
-### 6.6 Project 3: database step (no Azure)
+Keep two folders in the repo for evidence as you go:
 
 ```bash
-docker run -d --name pg -e POSTGRES_PASSWORD=localonly -p 5432:5432 postgres:16
+mkdir -p results docs/screenshots
 ```
 
-Create the table, load gld\_daily\_city.csv with COPY or psql \\copy, and rerun the same validation queries. Show identical counts in Databricks, Snowflake and Postgres. In the report, say Postgres is a local stand-in for a managed cloud database such as Azure SQL.
+- Text output goes into `results/` with the file names given in each step (paste the output into a text file).
+- Screenshots go into `docs/screenshots/` with the names given.
 
-### 6.7 Optional Kafka demo
+On Fedora, Shift+PrtScn lets you select an area and saves to ~/Pictures/Screenshots. On Windows, use Win+Shift+S, then paste into Paint and save as PNG.
 
-Use Docker for Kafka. producer.py reads the Nov 2025 Lahore rows from slv\_hourly CSV and publishes one JSON message per second to topic aq\_lahore. consumer.py (PySpark Structured Streaming or kafka-python) keeps a rolling 24-hour mean and prints an alert when it exceeds a threshold. Skip if Docker is heavy for your laptop.
+Section 12 lists every file I need back.
 
-## 7. Validation and quality checks
+---
+
+## 1. Accounts to have open
+
+| Account | Where | Notes |
+| --- | --- | --- |
+| Databricks Free Edition | https://www.databricks.com/learn/free-edition | Sign up with Google or email. No card |
+| Snowflake trial | https://signup.snowflake.com | Edition: Standard. Cloud: AWS. Region: Asia Pacific (Mumbai) or the closest one listed. No card. The 30 day clock starts now, so sign up when you reach section 6 |
+| Microsoft account | for the Microsoft Store on Windows | Only needed to install Power BI Desktop |
+
+Keep your Snowflake username and password in a password manager or a local `.env` file (already in .gitignore). Never put them in code, commits or screenshots.
+
+---
+
+## 2. Local setup (Linux)
+
+```bash
+cd ~/Music/pads-project
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Spark 4 needs Java 17 or 21. Fedora's default Java 25 makes PySpark fail with `JAVA_GATEWAY_EXITED`. A JDK 21 is already installed at `~/.local/jdk21`. On a fresh machine:
+
+```bash
+conda create -y -p ~/.local/jdk21 -c conda-forge openjdk=21
+```
+
+Before any Spark command in a terminal:
+
+```bash
+export JAVA_HOME=~/.local/jdk21 PATH=~/.local/jdk21/bin:$PATH
+```
+
+Spark is only needed locally for the fallback run (section 4.12). Databricks does not need it.
+
+---
+
+## 3. Ingest raw data
+
+```bash
+.venv/bin/python src/ingest.py 2>&1 | tee results/R01_ingest.txt
+ls data/raw | wc -l                      >> results/R01_ingest.txt
+du -sh data/raw                          >> results/R01_ingest.txt
+cat data/raw/aq_*.csv | wc -l            >> results/R01_ingest.txt
+cat data/raw/wx_*.csv | wc -l            >> results/R01_ingest.txt
+```
+
+**Expect:** 80 files, one per source, city and year. The script makes 80 API calls with a 1 second pause, so it takes 3 to 4 minutes. Files that already exist are skipped, so a rerun after a network error just continues.
+
+The two `wc -l` counts include one header line per file (40 per source). T1 later compares data rows only, so subtract 40.
+
+---
+
+## 4. Databricks Free Edition
+
+### 4.1 Find your catalog name
+
+1. Log in. In the left sidebar open **Catalog**.
+2. You should see a catalog called `workspace`. If it has a different name, you need to change `CAT = "workspace"` at the top of every notebook in `databricks/`, and also `workspace.` in the SQL cell at the end of `03_gold.py`.
+
+### 4.2 Create the schema and the raw volume
+
+1. In the sidebar open **SQL Editor**.
+2. Pick the **Serverless Starter Warehouse** at the top right.
+3. Run:
+
+```sql
+CREATE SCHEMA IF NOT EXISTS workspace.smogwatch;
+CREATE VOLUME IF NOT EXISTS workspace.smogwatch.raw;
+```
+
+### 4.3 Upload the raw CSVs
+
+1. Go to **Catalog > workspace > smogwatch > Volumes > raw**.
+2. Click **Upload to this volume**.
+3. Drag in all 80 files from `data/raw` (select them all with Ctrl+A in the file picker) and wait until every file shows as uploaded.
+4. Check that the volume lists 80 files.
+
+**Screenshot:** `docs/screenshots/01_volume_raw.png` (the volume listing).
+
+### 4.4 Import the notebooks
+
+1. In the sidebar open **Workspace > Home** (your user folder).
+2. Click the kebab menu (three dots) or right-click, then **Create > Folder**. Name it `smogwatch`.
+3. Open the folder, then use the menu **Import > File**.
+4. Select these files from the repo's `databricks/` folder:
+   - `01_bronze.py`
+   - `02_silver.py`
+   - `03_gold.py`
+   - `04_ml.py`
+   - `04_ml_sklearn.py`
+   - `05_checks.py`
+   - `06_export.py`
+
+They start with `# Databricks notebook source`, so they import as notebooks with cells, not as plain files. If the dialog only takes one file at a time, repeat it for each file.
+
+The alternative is a Git folder: push the repo to GitHub, then use **Workspace > Create > Git folder** with the repo URL. Either way works.
+
+### 4.5 Run the notebooks one by one
+
+For each notebook:
+
+1. Open it.
+2. Click **Connect** at the top and pick **Serverless**.
+3. Click **Run all**.
+4. Copy the printed output into the results file listed below.
+
+| Notebook | What it does | Expect | Save output to |
+| --- | --- | --- | --- |
+| 01_bronze | Reads all CSVs as strings, adds load_ts and source_file, writes brz_aq and brz_wx | Two counts printed, aq then wx | results/R02_bronze.txt |
+| 02_silver | Casts types, drops duplicates, inner join on city and hour, negative PM2.5 to null, writes slv_hourly partitioned by city | One count | results/R03_silver.txt |
+| 03_gold | Daily aggregates per city, unhealthy flag (US AQI 151 or above), next-day label, writes gld_daily_city; last cell is the winter query | One count plus a table of city, season, unhealthy days, avg PM2.5 | results/R04_gold.txt (copy the table too, or download it as CSV from the result's download icon and save as results/R04_winter.csv) |
+| 04_ml | MLlib logistic regression vs "tomorrow equals today" baseline, time split at 2025-07-01 | train and test counts, two lines with precision, recall, AUC | results/R05_ml.txt |
+| 05_checks | Checks T1 to T6 | 7 lines PASS, "gold rows (for T7): N", "7/7 passed" | results/R06_checks.txt |
+| 06_export | Writes three CSVs to a new `exports` volume | three file names with row counts, and the increment start date | results/R07_export.txt |
+
+If **04_ml** fails with an error about MLlib or `pyspark.ml` not being supported on serverless, run **04_ml_sklearn** instead. It uses the same features, split and baseline with scikit-learn. Save its output as R05_ml.txt and write at the top which notebook you used.
+
+**Screenshots:**
+- `docs/screenshots/02_catalog_tables.png`: Catalog > workspace > smogwatch showing the five tables and two volumes.
+- `docs/screenshots/03_checks.png`: the output of 05_checks.
+
+### 4.6 Look at a table's Delta history (for the "platform features" slide)
+
+In the SQL Editor run:
+
+```sql
+DESCRIBE HISTORY workspace.smogwatch.gld_daily_city;
+DESCRIBE DETAIL workspace.smogwatch.slv_hourly;
+```
+
+DESCRIBE HISTORY lists every write as a version, so you can say time travel exists. DESCRIBE DETAIL shows the partition column (city), numFiles and sizeInBytes.
+
+**Screenshot:** `docs/screenshots/04_delta_history.png`.
+
+### 4.7 Create the Job
+
+1. Sidebar: **Jobs & Pipelines > Create > Job**.
+2. Name the job `smogwatch_pipeline`.
+3. Add the first task:
+   - Task name: `bronze`
+   - Type: Notebook
+   - Source: Workspace
+   - Path: smogwatch/01_bronze
+   - Compute: Serverless
+4. Click **Add task > Notebook** and add `silver` (path 02_silver), with **Depends on** set to `bronze`.
+5. Add `gold` (03_gold), depends on `silver`.
+6. Add `checks` (05_checks), depends on `gold`. The checks notebook ends with an assert, so the Job turns red if any check fails.
+
+This gives four tasks that run one after another, which stays inside the Free Edition limit of 5 concurrent tasks. Keep the ML and export notebooks out of the Job: they are analysis and hand-off steps, not part of the refresh.
+
+Then:
+
+7. Click **Run now**. Wait for all four tasks to turn green, which takes a few minutes.
+8. Add a schedule: in the right panel go to **Schedules & Triggers > Add trigger > Scheduled**. Switch to the advanced (cron) view and set a time about 10 minutes from now, time zone Asia/Karachi. Save.
+9. After the scheduled run finishes, open the trigger and click **Pause**, so it does not keep running.
+
+**Screenshots:**
+- `docs/screenshots/05_job_graph.png`: the task graph.
+- `docs/screenshots/06_job_runs.png`: the Runs tab showing the manual run and the scheduled run, both green.
+
+### 4.8 Build the Databricks dashboard
+
+1. Sidebar: **Dashboards > Create dashboard**. Name it `Smog Watch`.
+2. Open the **Data** tab. Click **Create from SQL** for each dataset below and name it as shown.
+
+`ds_winter`
+
+```sql
+SELECT city,
+       CASE WHEN month(d) >= 10 THEN year(d) ELSE year(d) - 1 END AS season,
+       SUM(unhealthy) AS unhealthy_days,
+       ROUND(AVG(pm25_mean), 1) AS avg_pm25
+FROM workspace.smogwatch.gld_daily_city
+WHERE month(d) IN (10, 11, 12, 1)
+GROUP BY ALL
+```
+
+`ds_monthly`
+
+```sql
+SELECT city, date_trunc('month', d) AS month,
+       ROUND(AVG(pm25_mean), 1) AS avg_pm25, SUM(unhealthy) AS unhealthy_days
+FROM workspace.smogwatch.gld_daily_city
+GROUP BY ALL
+```
+
+`ds_kpi`
+
+```sql
+SELECT COUNT(DISTINCT city) AS cities, COUNT(*) AS city_days,
+       SUM(unhealthy) AS unhealthy_days, ROUND(AVG(pm25_mean), 1) AS avg_pm25,
+       MAX(d) AS last_day
+FROM workspace.smogwatch.gld_daily_city
+```
+
+`ds_latest`
+
+```sql
+SELECT city, d, ROUND(pm25_mean, 1) AS pm25_mean, aqi_max, unhealthy
+FROM workspace.smogwatch.gld_daily_city
+WHERE d >= date_sub((SELECT MAX(d) FROM workspace.smogwatch.gld_daily_city), 6)
+ORDER BY d DESC, aqi_max DESC
+```
+
+3. Open the **Canvas** tab and add these widgets with **Add a visualization**:
+
+| Widget | Dataset | Type | Fields |
+| --- | --- | --- | --- |
+| Four counters across the top | ds_kpi | Counter | cities, city_days, unhealthy_days, avg_pm25 (one widget each) |
+| Unhealthy days per winter | ds_winter | Bar | X: city; Y: unhealthy_days; Color: season |
+| Monthly PM2.5 | ds_monthly | Line | X: month; Y: avg_pm25; Color: city |
+| Last 7 days | ds_latest | Table | all columns |
+
+Add a text widget with a title and one line saying the data is CAMS modelled estimates.
+
+4. Click **Publish**.
+
+**Screenshot:** `docs/screenshots/07_dashboard.png`, the whole dashboard. If there is an export to PDF option, save that too as `docs/screenshots/07_dashboard.pdf`.
+
+### 4.9 Storage and timing comparison (Phase 6)
+
+In the SQL Editor, run each pair and note the duration shown under the results.
+
+```sql
+-- size of each layer
+DESCRIBE DETAIL workspace.smogwatch.brz_aq;
+DESCRIBE DETAIL workspace.smogwatch.brz_wx;
+DESCRIBE DETAIL workspace.smogwatch.slv_hourly;
+DESCRIBE DETAIL workspace.smogwatch.gld_daily_city;
+
+-- the same daily question asked of silver and of gold
+SELECT city, to_date(ts) AS d, AVG(pm2_5) AS pm25_mean
+FROM workspace.smogwatch.slv_hourly
+GROUP BY ALL;
+
+SELECT city, d, pm25_mean
+FROM workspace.smogwatch.gld_daily_city;
+```
+
+Run each timing query twice and use the second run, because the first one warms up the warehouse.
+
+Write `results/R10_storage.txt` with:
+- sizeInBytes and numFiles for the four tables
+- the raw size from `du -sh data/raw` (already in R01)
+- the two query durations
+
+### 4.10 Export gold for Snowflake, Postgres and Power BI
+
+You already ran 06_export in 4.5. Now:
+
+1. Go to **Catalog > workspace > smogwatch > Volumes > exports**.
+2. Download all three files:
+   - `gld_daily_city.csv`: everything except the last 30 days, for the first Snowflake load.
+   - `gld_daily_city_increment.csv`: the last 30 days, for the stream and task demo.
+   - `gld_daily_city_full.csv`: everything, for Postgres, the EDA and the Power BI fallback.
+3. Put them in `data/gold/` in the repo:
+
+```bash
+mkdir -p data/gold
+mv ~/Downloads/gld_daily_city*.csv data/gold/
+wc -l data/gold/*.csv >> results/R07_export.txt
+```
+
+4. Copy `gld_daily_city_full.csv` to the Windows PC too (USB, Google Drive, or download it there from the same volume page). It is the fallback if Power BI cannot connect to Snowflake.
+
+### 4.11 Keep the winter result for the dashboard and report
+
+If you did not already save it in 4.5, rerun the last cell of 03_gold and download the result as CSV to `results/R04_winter.csv`.
+
+### 4.12 Fallback: run everything locally
+
+If Databricks is down or a quota runs out, the same notebooks run on local Spark and Delta:
+
+```bash
+export JAVA_HOME=~/.local/jdk21 PATH=~/.local/jdk21/bin:$PATH
+.venv/bin/python src/local_pipeline.py --fresh
+```
+
+This writes Delta tables to data/local_delta and the three gold CSVs to data/gold, and prints the same outputs as 4.5. If you use this route, tell me, because the report has to say so.
+
+---
+
+## 5. EDA notebook (Linux)
+
+This needs `data/raw` and `data/gold/gld_daily_city_full.csv`.
+
+```bash
+.venv/bin/python src/build_eda.py --run
+```
+
+This builds `src/eda.ipynb`, runs it, and writes five charts to `docs/figures/`:
+- PM2.5 distribution
+- box plot by city
+- correlation heatmap
+- month by city heatmap
+- unhealthy days per winter
+
+It also prints:
+- summary statistics and missing values
+- IQR outlier rates per city
+- Spearman correlations for winter
+- the Mann-Whitney and Welch tests for Lahore against Karachi in November, with Cliff's delta
+
+To look at it interactively:
+
+```bash
+.venv/bin/jupyter notebook src/eda.ipynb
+```
+
+Nothing to copy by hand: I read the executed notebook and the figures from the repo.
+
+---
+
+## 6. Snowflake (supporting warehouse)
+
+### 6.1 Sign up and find your account URL
+
+1. Sign up at https://signup.snowflake.com:
+   - Edition: Standard
+   - Cloud: AWS
+   - Region: the closest Asia region
+2. Activate the account from the email and set a username and password. If it asks you to enrol in MFA, do it.
+3. In Snowsight, click your name at the bottom left, then **Account > View account details** (or **Connect a tool to Snowflake**). Copy the **Account URL**. It looks like `abc12345.ap-south-1.aws.snowflakecomputing.com` or `orgname-accountname.snowflakecomputing.com`.
+4. Write the URL down for Power BI. It is not a secret, but keep the password out of everything.
+
+### 6.2 Run the setup scripts
+
+1. In Snowsight open **Projects > Workspaces** (or **Worksheets**) and click **+** to create a **SQL File / SQL Worksheet**.
+2. Set the role to **ACCOUNTADMIN** at the top.
+3. Paste and run the scripts in this order. Use **Run All** (Ctrl+Shift+Enter) for a whole script.
+
+| Order | Script | What happens |
+| --- | --- | --- |
+| 1 | snowflake/01_setup.sql | Database SMOGWATCH_DB, schema CORE, XSMALL warehouse that suspends after 60 s, tables STG_DAILY and CUR_DAILY |
+| 2 | snowflake/02_load.sql, only Part A (down to `LIST @GOLD_STAGE;`) | File format and internal stage GOLD_STAGE |
+| 3 | snowflake/03_stream_task.sql | Stream on STG_DAILY, task that merges stream rows into CUR_DAILY every 5 min when the stream has data, then resumes it |
+
+The stream must exist **before** the first load, otherwise it will not see those rows. That is why script 03 runs before the COPY in Part B.
+
+### 6.3 Upload the gold files to the stage
+
+1. Go to **Data > Database Explorer** (or **Catalog**), then **SMOGWATCH_DB > CORE > Stages > GOLD_STAGE**.
+2. Click **+ Files** and upload `gld_daily_city.csv` and `gld_daily_city_increment.csv` from data/gold.
+3. Back in the worksheet, run `LIST @GOLD_STAGE;`. Both files should appear.
+
+If the stage upload button is missing in your Snowsight version, use the table route instead:
+
+1. Open **STG_DAILY > Load Data**.
+2. Pick the file and set the file format to CSV with "skip first line" (header), fields optionally enclosed by double quotes.
+3. Do this for file 1 now and file 2 in 6.5, then continue with the EXECUTE TASK steps.
+
+### 6.4 First load (Part B of 02_load.sql)
+
+```sql
+COPY INTO STG_DAILY FROM @GOLD_STAGE FILES = ('gld_daily_city.csv');
+EXECUTE TASK T_MERGE_DAILY;
+```
+
+EXECUTE TASK runs the task once now instead of waiting 5 minutes. Wait about a minute, then run:
+
+```sql
+SELECT COUNT(*) AS cur_rows FROM CUR_DAILY;
+```
+
+**Expect:** the same number of rows as gld_daily_city.csv has data lines.
+
+**Save:** the COPY result (rows_loaded) and this count to `results/R11_snowflake.txt`.
+
+### 6.5 Incremental load, the demo (Part C)
+
+```sql
+COPY INTO STG_DAILY FROM @GOLD_STAGE FILES = ('gld_daily_city_increment.csv');
+SELECT SYSTEM$STREAM_HAS_DATA('STG_DAILY_STRM') AS stream_has_data;   -- TRUE
+EXECUTE TASK T_MERGE_DAILY;
+```
+
+Wait about a minute, then run:
+
+```sql
+SELECT COUNT(*) AS cur_rows, MAX(d) AS last_day FROM CUR_DAILY;
+SELECT SYSTEM$STREAM_HAS_DATA('STG_DAILY_STRM') AS stream_has_data;   -- FALSE, consumed
+SELECT name, state, scheduled_time, completed_time, error_message
+FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'T_MERGE_DAILY'))
+ORDER BY scheduled_time DESC LIMIT 10;
+```
+
+**Expect:**
+- cur_rows equals the full gold count from 05_checks.
+- last_day is the last day of data.
+- The task history shows SUCCEEDED runs.
+
+**Save:** append all outputs to `results/R11_snowflake.txt`.
+
+**Screenshot:** `docs/screenshots/08_snowflake_task_history.png`.
+
+For the live demo you repeat this part: truncate both tables, load file 1, then show file 2 arriving. See section 13.
+
+### 6.6 Validation queries
+
+Run `snowflake/04_validate.sql`. Copy all four results to `results/R12_validate_snowflake.txt`.
+
+### 6.7 Credits used
+
+**Admin > Cost Management** (or **Admin > Usage**) shows credits used. Note the number in `results/R11_snowflake.txt`. It should be a fraction of one credit.
+
+### 6.8 Suspend when done for the day
+
+```sql
+ALTER TASK T_MERGE_DAILY SUSPEND;
+ALTER WAREHOUSE SMOGWATCH_WH SUSPEND;
+```
+
+Resume the task (`ALTER TASK T_MERGE_DAILY RESUME;`) before the demo. Power BI resumes the warehouse by itself when it queries.
+
+---
+
+## 7. Postgres cross-check (Linux)
+
+Postgres stands in for a managed cloud database (Azure SQL, Amazon RDS). Fedora has podman, and the script uses podman, docker, or a conda postgres, whichever it finds.
+
+```bash
+./postgres/setup.sh | tee results/R13_postgres.txt
+PGHOST=localhost PGPASSWORD=localonly .venv/bin/python postgres/validate.py | tee -a results/R13_postgres.txt
+```
+
+`localonly` is a throwaway password for a container bound to your own machine. It is fine in the repo and should be described that way in the report.
+
+If you use the conda postgres instead of a container, the second command is `PGHOST=/tmp .venv/bin/python postgres/validate.py`.
+
+**T7:** the gold row count from 05_checks, `cur_rows` from Snowflake and the count here must be identical. The four validation queries must also match R12.
+
+---
+
+## 8. Power BI Desktop (Windows PC)
+
+### 8.1 Install
+
+1. Open the Microsoft Store and search for **Power BI Desktop**. Install it (free). Alternatively, download it from https://www.microsoft.com/power-bi/desktop.
+2. Open it. You can close the sign-in prompt, because publishing to the Power BI service is not needed.
+
+### 8.2 Connect to Snowflake
+
+1. Make sure the task has run and CUR_DAILY is full.
+2. **Home > Get data > More... > Database > Snowflake > Connect.**
+3. Fill in:
+   - Server: your account URL from 6.1, without `https://`
+   - Warehouse: `SMOGWATCH_WH`
+   - Under Advanced options, Role: `ACCOUNTADMIN`
+   - Data connectivity mode: **Import**
+4. Authentication: **Snowflake**, with your username and password. If MFA is on, approve the push on your phone when it asks.
+5. In the Navigator, open **SMOGWATCH_DB > CORE**, tick **CUR_DAILY**, and click **Transform Data**.
+
+If the connection fails (MFA, network, driver), use **Get data > Text/CSV** with `gld_daily_city_full.csv` instead. The column names will be lower case, so adjust the names below. Say in the report that Power BI read the export.
+
+**Screenshot:** `docs/screenshots/09_pbi_navigator.png`, the Navigator showing CUR_DAILY.
+
+### 8.3 Power Query (Transform Data window)
+
+Snowflake returns upper-case column names: CITY, D, PM25_MEAN and so on.
+
+1. Set the types:
+   - D: Date
+   - CITY: Text
+   - PM25_MEAN, PM25_MAX, AQI_MAX, WIND_MEAN, RH_MEAN, T_MIN, RAIN_SUM: Decimal number
+   - N_HOURS, UNHEALTHY, UNHEALTHY_NEXT: Whole number
+2. Rename the query to `daily`.
+3. **Close & Apply.**
+
+### 8.4 Calculated columns
+
+In **Data view**, select the `daily` table, then use **Table tools > New column** for each line:
+
+```DAX
+City = UPPER(LEFT(daily[CITY], 1)) & MID(daily[CITY], 2, 50)
+Season = IF(MONTH(daily[D]) >= 10, YEAR(daily[D]), YEAR(daily[D]) - 1)
+Season Label = FORMAT(daily[Season], "0") & "-" & RIGHT(FORMAT(daily[Season] + 1, "0"), 2)
+Period = IF(MONTH(daily[D]) IN {10, 11, 12, 1}, "Smog season (Oct to Jan)", "Rest of year")
+Month Start = DATE(YEAR(daily[D]), MONTH(daily[D]), 1)
+Month Name = FORMAT(daily[D], "MMM")
+Month Num = MONTH(daily[D])
+```
+
+Select **Month Name**, then **Column tools > Sort by column > Month Num**.
+
+### 8.5 Measures
+
+Use **Home > New measure** for each line:
+
+```DAX
+Days = COUNTROWS(daily)
+Unhealthy Days = SUM(daily[UNHEALTHY])
+Unhealthy Share = DIVIDE([Unhealthy Days], [Days])
+Avg PM2.5 = AVERAGE(daily[PM25_MEAN])
+Peak AQI = MAX(daily[AQI_MAX])
+Avg Wind = AVERAGE(daily[WIND_MEAN])
+Avg Humidity = AVERAGE(daily[RH_MEAN])
+Last Day = MAX(daily[D])
+WHO Multiple = DIVIDE([Avg PM2.5], 15)
+```
+
+Formatting:
+- Unhealthy Share: Percentage, 0 decimals.
+- Avg PM2.5, Avg Wind, Avg Humidity, WHO Multiple: 1 decimal.
+
+The WHO 2021 guideline for 24-hour PM2.5 is 15 ug/m3. Cite it if you show WHO Multiple.
+
+### 8.6 Page 1: Overview
+
+Rename the page to **Overview**.
+
+| Visual | Fields | Notes |
+| --- | --- | --- |
+| Slicer | City | Style: Dropdown, multi-select on |
+| Slicer | Season Label | Dropdown |
+| 4 Cards | Days, Unhealthy Days, Avg PM2.5, Last Day | One card each, across the top |
+| Clustered bar chart | Y: City, X: Avg PM2.5 | Sort descending by Avg PM2.5 |
+| Line chart | X: Month Start, Y: Avg PM2.5, Legend: City | Shows the winter peaks every year |
+
+Add a text box title, "Smog and Heat Watch Pakistan, 2022 to 2026", and a footnote, "Source: Open-Meteo (CAMS, ERA5). Modelled values, about 45 km grid."
+
+### 8.7 Page 2: Smog seasons
+
+1. Add a page named **Smog seasons**.
+2. Page filter: Period is "Smog season (Oct to Jan)".
+
+| Visual | Fields | Notes |
+| --- | --- | --- |
+| Matrix | Rows: City, Columns: Season Label, Values: Unhealthy Days | Format > Cell elements > Background color on, gradient white to dark red. This is the heatmap |
+| Clustered column chart | X: Season Label, Y: Unhealthy Days, Legend: City | Season on season comparison |
+| Matrix | Rows: City, Columns: Month Name, Values: Avg PM2.5 | Remove the page filter for this visual (Filters pane > visual > clear Period), so all 12 months show. Same background colour scale |
+| Card | Unhealthy Share | With the City slicer synced from page 1 (View > Sync slicers) |
+
+### 8.8 Page 3: Weather and smog
+
+1. Add a page named **Weather and smog**.
+2. Page filter: Period is "Smog season (Oct to Jan)".
+
+| Visual | Fields | Notes |
+| --- | --- | --- |
+| Scatter chart | X: Avg Humidity, Y: Avg PM2.5, Values (Details): D, Legend: City | One dot per city-day |
+| Scatter chart | X: Avg Wind, Y: Avg PM2.5, Values: D, Legend: City | Same idea for wind |
+| Key influencers | Analyze: UNHEALTHY (set to Don't summarize), Explain by: WIND_MEAN, RH_MEAN, T_MIN, RAIN_SUM, City | Shows which conditions raise the chance of an unhealthy day |
+| Slicer | City | |
+
+If Key influencers complains that UNHEALTHY is numeric, change UNHEALTHY to Text in Power Query and reapply.
+
+### 8.9 Show the Snowflake refresh
+
+This proves the serving chain works. Either do it now, or do it in the live demo:
+
+1. In Snowflake, truncate CUR_DAILY and STG_DAILY.
+2. Load file 1 and execute the task.
+3. In Power BI click **Home > Refresh**. Last Day shows the end of October.
+4. Load the increment in Snowflake and execute the task again.
+5. **Refresh** again. Last Day moves to the last day of data and the November values appear.
+
+### 8.10 Save and export
+
+1. Save as `smogwatch.pbix`. Copy it into the repo at `powerbi/smogwatch.pbix` (it is small).
+2. **File > Export > Export to PDF.** Save as `docs/screenshots/10_powerbi.pdf`.
+3. Screenshot each page:
+   - `docs/screenshots/11_pbi_overview.png`
+   - `docs/screenshots/12_pbi_seasons.png`
+   - `docs/screenshots/13_pbi_weather.png`
+
+---
+
+## 9. Kafka replay demo (optional, Linux)
+
+1. Start Kafka with podman (or docker with the same arguments):
+
+```bash
+podman run -d --name kafka -p 9092:9092 docker.io/apache/kafka:3.8.0
+```
+
+2. Terminal 1:
+
+```bash
+.venv/bin/python streaming/consumer.py
+```
+
+3. Terminal 2:
+
+```bash
+.venv/bin/python streaming/producer.py --interval 0.2
+```
+
+**What you should see:** the producer replays every hour of November 2025 for Lahore. The consumer prints each hour, the rolling 24 hour mean, and ALERT when that mean goes over 150 ug/m3. Stop both with Ctrl+C after a minute.
+
+**Save:** about 40 lines of consumer output, including some ALERT lines, to `results/R15_kafka.txt`.
+
+**Screenshot:** `docs/screenshots/14_kafka.png`, with both terminals side by side.
+
+4. Stop Kafka when done:
+
+```bash
+podman stop kafka
+```
+
+---
+
+## 10. Clean end-to-end rerun (T8)
+
+Drop the **tables**, not the schema. `DROP SCHEMA ... CASCADE` would also delete the raw volume with your uploaded CSVs.
+
+1. In the SQL Editor run:
+
+```sql
+DROP TABLE IF EXISTS workspace.smogwatch.brz_aq;
+DROP TABLE IF EXISTS workspace.smogwatch.brz_wx;
+DROP TABLE IF EXISTS workspace.smogwatch.slv_hourly;
+DROP TABLE IF EXISTS workspace.smogwatch.gld_daily_city;
+SHOW TABLES IN workspace.smogwatch;   -- empty
+```
+
+2. Open the Job and click **Run now**. All four tasks must go green. The checks task must print 7/7 again.
+
+**Screenshot:** `docs/screenshots/15_clean_rerun.png`, showing the run with the checks output.
+
+**Save:** the checks task output to `results/R16_clean_rerun.txt`.
+
+---
+
+## 11. Shutdown and secrets scan
+
+### 11.1 Secrets scan
+
+```bash
+grep -rniE "password|token|secret|apikey" . --exclude-dir=.venv --exclude-dir=.git --exclude-dir=data | tee results/R17_secrets.txt
+```
+
+The only hits should be:
+- the throwaway `localonly` Postgres password in postgres/setup.sh and this file
+- the word "Snowflake password" in docs and in the diagram
+
+Look at every screenshot before you add it: no account URL with a password, no tokens, no email inbox.
+
+### 11.2 Shut everything down
+
+- **Databricks:** the Job schedule should already be paused (4.7). Nothing else runs on its own.
+- **Snowflake:**
+
+```sql
+ALTER TASK T_MERGE_DAILY SUSPEND;
+ALTER WAREHOUSE SMOGWATCH_WH SUSPEND;
+```
+
+- **Containers:**
+
+```bash
+podman stop pg kafka
+```
+
+**Screenshot:** `docs/screenshots/16_snowflake_suspended.png`, showing `SHOW TASKS;` with state suspended.
+
+### 11.3 Costs
+
+Fill in the Snowflake credits in `docs/costs.md`, or just send me the number.
+
+### 11.4 Lessons
+
+Write down at least three things that broke and how you fixed them, in plain words, in `results/R18_lessons.txt`. One you already know about: Java 25 did not work with Spark, and JDK 21 fixed it.
+
+---
+
+## 12. What to send me
+
+When you are done, tell me "results are in". I will read these from the repo, write the report and findings, fill in the README test table and costs, and commit. If something was skipped or failed, write that in the file instead of leaving it out. The failures are useful for the lessons slide.
+
+| ID | File | From step |
+| --- | --- | --- |
+| R01 | results/R01_ingest.txt | 3 |
+| R02 | results/R02_bronze.txt | 4.5 |
+| R03 | results/R03_silver.txt | 4.5 |
+| R04 | results/R04_gold.txt and R04_winter.csv | 4.5, 4.11 |
+| R05 | results/R05_ml.txt (say which notebook) | 4.5 |
+| R06 | results/R06_checks.txt | 4.5 |
+| R07 | results/R07_export.txt | 4.5, 4.10 |
+| R10 | results/R10_storage.txt | 4.9 |
+| R11 | results/R11_snowflake.txt (counts, task history, credits) | 6.4 to 6.7 |
+| R12 | results/R12_validate_snowflake.txt | 6.6 |
+| R13 | results/R13_postgres.txt | 7 |
+| R15 | results/R15_kafka.txt (optional) | 9 |
+| R16 | results/R16_clean_rerun.txt | 10 |
+| R17 | results/R17_secrets.txt | 11.1 |
+| R18 | results/R18_lessons.txt | 11.4 |
+| EDA | src/eda.ipynb (executed) and docs/figures/*.png | 5 |
+| Screens | docs/screenshots/01 to 16 | throughout |
+| PBIX | powerbi/smogwatch.pbix | 8.10 |
+
+I also need a few facts from you:
+- Your course name and code
+- The instructor's name
+- The submission date
+- Whether the instructor confirmed the topic is unique
+- Whether a classmate tested the README and what confused them
+
+With those I will produce:
+
+1. `docs/REPORT.md` (and a PDF if you want one). It covers the problem, data, architecture, each phase with evidence, the statistics and model results, validation tables, costs, limitations, lessons and citations.
+2. An updated README with the real test results.
+3. A slide outline and speaker script for the 12 to 15 minute presentation.
+
+---
+
+## 13. Live demo script (5 minutes inside the talk)
+
+Prepare beforehand:
+- Resume the Snowflake task.
+- Truncate CUR_DAILY and STG_DAILY, load file 1 and execute the task, so CUR_DAILY stops at the end of October.
+- Open these tabs: the Databricks Job, Catalog, Dashboard, a Snowflake worksheet with Part C ready, and Power BI with the .pbix open.
+
+| Time | Action | What you say |
+| --- | --- | --- |
+| 0:00 | Databricks Job page, click Run now | Four notebook tasks, bronze to checks, on serverless |
+| 0:45 | Catalog: brz_aq (strings), slv_hourly (typed), gld_daily_city | Bronze keeps the raw shape, silver is clean, gold is the business table |
+| 1:30 | Open the checks task output | 7 of 7 checks pass; T3 compares Spark with pandas on the raw file |
+| 2:15 | Dashboard | Faisalabad, Lahore, Multan lead every winter (or whatever your numbers say) |
+| 3:00 | Snowflake: COPY increment, STREAM_HAS_DATA true, EXECUTE TASK, count | The stream only holds new rows; the task merges them |
+| 4:00 | Power BI: Refresh, Last Day moves to end of November | Same data, served to a BI tool |
+
+Backup: record the whole demo the day before with OBS or the Fedora screen recorder (Ctrl+Alt+Shift+R), and keep the screenshots in a slide at the end.
+
+---
+
+## 14. Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `JAVA_GATEWAY_EXITED` locally | Set JAVA_HOME to JDK 21 (section 2) |
+| `TABLE_OR_VIEW_NOT_FOUND` in Databricks | The catalog is not called `workspace`; change CAT in every notebook |
+| `PATH_NOT_FOUND /Volumes/...` | Files are not in the `raw` volume, or the volume name differs; check Catalog |
+| `_metadata.file_path` error in bronze | Replace it with `F.input_file_name()` |
+| 04_ml fails on serverless | Use 04_ml_sklearn |
+| Job task fails on checks | Open the task output; the failing check and its numbers are printed above the assert |
+| Snowflake COPY says 0 rows loaded | File already loaded (COPY skips files it has loaded before). Use `FORCE = TRUE` only after truncating STG_DAILY |
+| CUR_DAILY empty after EXECUTE TASK | Stream was created after the load. Recreate the stream with script 03, truncate STG_DAILY, COPY again |
+| Task never runs | `SHOW TASKS;` state must be `started`; run `ALTER TASK T_MERGE_DAILY RESUME;` as ACCOUNTADMIN |
+| Power BI Snowflake sign-in fails | Check the server has no https://, the warehouse name is right, and MFA was approved; otherwise use the CSV route and say so |
+| Postgres port 5432 in use | `podman rm -f pg`, or stop the other Postgres |
+| Kafka consumer prints nothing | Start the consumer first, check `podman ps`, wait 10 s after starting Kafka |
+
+---
+
+## 15. Reference
+
+### Architecture
+
+Open-Meteo APIs -> src/ingest.py -> data/raw CSV -> Databricks volume -> Bronze Delta -> Silver Delta -> Gold Delta -> (a) Databricks dashboard, (b) gold CSV -> Snowflake STG_DAILY -> stream + task -> CUR_DAILY -> Power BI, (c) gold CSV -> Postgres.
+
+| Layer | Object | Format | Refresh |
+| --- | --- | --- | --- |
+| Source | Open-Meteo air quality (CAMS) and historical weather (ERA5) | JSON | Batch, rerun ingest to top up |
+| Raw | data/raw and volume workspace.smogwatch.raw | CSV, untouched | |
+| Bronze | brz_aq, brz_wx: strings plus load_ts, source_file | Delta | Job task 1 |
+| Silver | slv_hourly: typed, deduplicated, joined, partitioned by city | Delta | Job task 2 |
+| Gold | gld_daily_city: daily per city, unhealthy, unhealthy_next | Delta | Job task 3 |
+| Checks | 05_checks, T1 to T6 | | Job task 4 |
+| Serve | Databricks dashboard; Snowflake CUR_DAILY; Power BI; Postgres copy | SQL | Snowflake task every 5 min when the stream has data |
+
+Naming: snake_case. brz_, slv_, gld_ in Databricks. STG_, CUR_ in Snowflake.
+
+### Tests
 
 | ID | Check | Expected |
 | --- | --- | --- |
-| T1 | Bronze rows per source = total rows in CSV files | Equal |
-| T2 | Silver duplicate count on (city, ts) | 0 |
-| T3 | Lahore November 2025 mean PM2.5 in gold = same value computed in pandas from raw CSV | Equal to 2 decimals |
-| T4 | Gold has 24 hours per day per city (n\_hours = 24) except the last partial day | Over 99 percent of rows |
-| T5 | Null rate of pm25\_mean, wind\_mean under 1 percent | Pass |
-| T6 | Day count per city identical across cities | Equal |
-| T7 | Row count of gld\_daily\_city equals Snowflake CUR\_DAILY equals Postgres table | Equal |
-| T8 | Full clean run: drop schema, rerun Job from scratch, T1 to T7 pass | Pass, screenshot |
+| T1 | Bronze rows per source equal CSV data rows | Equal |
+| T2 | Silver duplicates on (city, ts) | 0 |
+| T3 | Lahore Nov 2025 mean PM2.5, gold vs pandas on raw | Equal to 2 decimals |
+| T4 | Days with n_hours = 24 | Over 99 percent |
+| T5 | Null rate of pm25_mean, wind_mean | Under 1 percent |
+| T6 | Day count per city | Identical |
+| T7 | Gold rows in Databricks, Snowflake, Postgres | Identical |
+| T8 | Clean rerun from dropped tables, T1 to T6 | Pass |
 
-The guide asks for at least 3 queries or checks; this gives 8.
+### Project guide criteria and where the evidence is
 
-## 8. Phase 6: optimise, secure, shut down
-
-- Compare CSV vs Delta/Parquet file size and a daily query on silver vs gold; note timings.
-- Run a secrets scan: grep -rniE "password|token|secret|apikey" . and review every screenshot before submitting.
-- Pause the Databricks schedule, suspend the Snowflake task and warehouse, stop Docker containers.
-- docs/costs.md: Databricks $0, Snowflake trial credits used (read the balance from Snowsight and record it), everything else $0.
-- notes/lessons.md: at least 3 things that broke and how you fixed them (likely: volume path, task privileges, timestamp parsing). You present this.
-
-## 9. Documentation standards
-
-README sections: question, architecture diagram, prerequisites, step-by-step run order, expected outputs per step, tests table, costs, limitations, licences and citations. Cite: Open-Meteo (Zippenfenig, 2023, Zenodo) under CC BY 4.0; Copernicus CAMS for air quality; Copernicus Climate Change Service ERA5 for weather; every tutorial used. State clearly that air-quality values are modelled estimates on roughly a 45 km grid, not sensor readings. Ask a classmate to follow the README cold and fix what confuses them.
-
-## 10. Presentation and demo (12 to 15 min + 5 min Q&A)
-
-| Minutes | Content |
+| Requirement | Evidence |
 | --- | --- |
-| 0 to 2 | Problem: smog season and the question |
-| 2 to 4 | Why Databricks (lakehouse, Delta) vs Snowflake vs AWS/Azure, and why Snowflake is supporting |
-| 4 to 6 | Architecture and design decisions |
-| 6 to 11 | Live demo: run Job, show bronze/silver/gold, run one validation, dashboard, load second file into Snowflake and show the task merging it |
-| 11 to 13 | Results: top cities, drivers, model precision/recall vs baseline |
-| 13 to 15 | What went wrong, costs ($0), lessons |
-
-Backup plan: record the demo as a video the day before and keep screenshots, in case Wi-Fi or a free-tier quota fails. Likely questions: why Delta over CSV; what a stream is; why a time-based split; what the data's limitations are; how this would change on AWS or Azure.
-
-## 11. Risks
-
-| Risk | Fallback |
-| --- | --- |
-| Databricks quota or account issue | Same notebooks run on local PySpark + Delta; present that |
-| Databricks path or catalog names differ | Check Catalog explorer, edit CAT and paths |
-| Snowflake trial clock | Sign up at Week 16 only; keep gold CSV |
-| Snowflake task not running | Check role privileges (use the admin role) and that the task is resumed |
-| API throttling | Cache; never call the API in the demo |
-| Another student picks the same idea | Confirm with instructor early |
-
-## 12. Not verified
-
-Live Open-Meteo calls, Databricks Free Edition screens (volumes, jobs, dashboards), Snowflake SQL as written, Docker images, and your LMS rubric. Run the smoke test and the first notebook early; fix any syntax drift before the deadline.
+| Free tier only | docs/costs.md, R11 credits |
+| Public data, cited | LICENSE-DATA.md, README |
+| Centred on one platform | Databricks: notebooks, Job, dashboard, Delta |
+| Ingest, store, process, serve | R01 to R07, dashboard, Snowflake, Power BI |
+| Phase 1 learn | notes/phase1.md |
+| Phase 2 design | docs/architecture.png, section 15 |
+| Phase 3 ingest and store, row counts | R01, R02, T1 |
+| Phase 4 transform and automate | R03, R04, Job screenshots, Snowflake task history |
+| Phase 5 serve and validate | R06, R12, R13, T1 to T8 |
+| Phase 6 optimise, secure, shut down | R10, R17, screenshot 16, lessons |
+| Documentation | README, this runbook, REPORT.md |
+| Presentation and demo | section 13, slides |
