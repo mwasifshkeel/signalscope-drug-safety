@@ -42,24 +42,37 @@ if len(present) == len(TABLES):
     dbutils.notebook.exit("skipped")
 
 # COMMAND ----------
+
 tmp = tempfile.mkdtemp()
 zpath = f"{tmp}/{QUARTER}.zip"
 t0 = time.time()
+
 try:
     with requests.get(URL, stream=True, timeout=120) as r:
         r.raise_for_status()
-        expected = int(r.headers.get("content-length", 0))
+
         with open(zpath, "wb") as f:
-            shutil.copyfileobj(r.raw, f, length=1 << 20)
+            for chunk in r.iter_content(chunk_size=1 << 20):
+                if chunk:
+                    f.write(chunk)
+
 except requests.RequestException as e:
     raise RuntimeError(
         f"Could not download {URL}: {e}\n"
-        "Serverless outbound access may not include fis.fda.gov. Run scripts/get_data.py on a laptop "
-        "to download and upload the files, then rerun this task."
+        "Serverless outbound access may not include fis.fda.gov. "
+        "Run scripts/get_data.py on a laptop to download "
+        "and upload the files, then rerun this task."
     )
+
 size = os.path.getsize(zpath)
-assert expected in (0, size), f"partial download {size} of {expected} bytes"
+
+assert zipfile.is_zipfile(zpath), (
+    f"{QUARTER}: downloaded file is not a valid ZIP"
+)
+
 print(f"downloaded {size / 1e6:.1f} MB in {time.time() - t0:.0f}s")
+print("ZIP validation passed")
+
 
 # COMMAND ----------
 pattern = re.compile(r"(DEMO|DRUG|REAC|OUTC|RPSR|THER|INDI)\d{2}Q\d\.TXT$|DELETE.*\.TXT$", re.I)
