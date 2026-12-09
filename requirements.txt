@@ -1,4 +1,0 @@
-# Laptop steps: ingest fallback and the Postgres check
-requests
-pandas
-psycopg2-binary

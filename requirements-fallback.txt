@@ -1,8 +1,0 @@
-# Only for running the Databricks notebooks locally (src/local_pipeline.py) or redrawing the diagram
--r requirements.txt
-pyspark==4.0.1
-delta-spark==4.0.0
-numpy
-scipy
-matplotlib
-scikit-learn

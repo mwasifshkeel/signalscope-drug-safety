@@ -1,0 +1,174 @@
+bundle:
+  name: signalscope
+
+variables:
+  catalog:
+    default: workspace
+  schema:
+    default: signalscope
+  warehouse:
+    description: Name of the SQL warehouse the app uses
+    lookup:
+      warehouse: "Serverless Starter Warehouse"
+
+targets:
+  free:
+    default: true
+    workspace:
+      root_path: ~/.bundle/signalscope
+
+resources:
+  pipelines:
+    signalscope_pipeline:
+      name: signalscope_pipeline
+      serverless: true
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      continuous: false
+      channel: CURRENT
+      configuration:
+        signalscope.landing: /Volumes/${var.catalog}/${var.schema}/landing/faers
+      libraries:
+        - notebook:
+            path: ./notebooks/02_pipeline.py
+
+  jobs:
+    signalscope_job:
+      name: signalscope_job
+      description: FAERS ingest, lakeflow pipeline, enrichment, signals, label judge, triage model, serving, evidence
+      max_concurrent_runs: 1
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+        - name: first_quarter
+          default: 2024q1
+        - name: last_quarter
+          default: 2025q4
+      schedule:
+        quartz_cron_expression: "0 0 6 1 * ?"
+        timezone_id: Asia/Karachi
+        pause_status: PAUSED
+      tasks:
+        - task_key: setup
+          notebook_task:
+            notebook_path: ./notebooks/00_setup.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+              first_quarter: "{{job.parameters.first_quarter}}"
+              last_quarter: "{{job.parameters.last_quarter}}"
+
+        - task_key: ingest_quarters
+          depends_on:
+            - task_key: setup
+          for_each_task:
+            inputs: "{{tasks.setup.values.quarters}}"
+            concurrency: 2
+            task:
+              task_key: ingest_one
+              notebook_task:
+                notebook_path: ./notebooks/01_ingest.py
+                base_parameters:
+                  catalog: "{{job.parameters.catalog}}"
+                  schema: "{{job.parameters.schema}}"
+                  quarter: "{{input}}"
+
+        - task_key: lakeflow
+          depends_on:
+            - task_key: ingest_quarters
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.signalscope_pipeline.id}
+            full_refresh: false
+
+        - task_key: enrich
+          depends_on:
+            - task_key: lakeflow
+          notebook_task:
+            notebook_path: ./notebooks/03_enrich.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        - task_key: signals
+          depends_on:
+            - task_key: enrich
+          notebook_task:
+            notebook_path: ./notebooks/04_signals.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        - task_key: judge
+          depends_on:
+            - task_key: signals
+          notebook_task:
+            notebook_path: ./notebooks/05_judge.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        - task_key: triage
+          depends_on:
+            - task_key: lakeflow
+          notebook_task:
+            notebook_path: ./notebooks/06_triage.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        - task_key: promoted
+          depends_on:
+            - task_key: triage
+          condition_task:
+            op: EQUAL_TO
+            left: "{{tasks.triage.values.promoted}}"
+            right: "true"
+
+        - task_key: serve
+          depends_on:
+            - task_key: promoted
+              outcome: "true"
+          notebook_task:
+            notebook_path: ./notebooks/07_serve.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+    signalscope_finish_job:
+      name: signalscope_finish
+      description: Governance setup and evidence export, run after the app and the groups exist
+      max_concurrent_runs: 1
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+      tasks:
+        - task_key: govern
+          notebook_task:
+            notebook_path: ./notebooks/08_govern.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+        - task_key: evidence
+          depends_on:
+            - task_key: govern
+          notebook_task:
+            notebook_path: ./notebooks/09_evidence.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+  apps:
+    signalscope_app:
+      name: signalscope
+      description: Review screen for drug safety signals
+      source_code_path: ./app
+      resources:
+        - name: sql-warehouse
+          sql_warehouse:
+            id: ${var.warehouse}
+            permission: CAN_USE

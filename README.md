@@ -1,37 +1,28 @@
-# pk-smog-lakehouse
+# SignalScope
 
-Winter smog in eight Pakistani cities, 2022 to 2026. Which cities are worst, what weather goes with bad air, and can tomorrow's unhealthy air be predicted from today's numbers.
+Detecting Unlabeled Drug Safety Signals in FDA Adverse Event Reports with a Governed Databricks Lakehouse, Disproportionality Mining and LLM Label Verification.
 
-Built on Databricks Free Edition (PySpark, Delta Lake), with Power BI for reporting.
-
-## Architecture
-
-```
-Open-Meteo API
-  -> 00_ingest            raw CSV in volume workspace.smogwatch.raw
-  -> 01_bronze            brz_aq, brz_wx         (Delta, strings)
-  -> 02_silver            slv_hourly             (Delta, typed, joined, partitioned by city)
-  -> 03_gold              gld_daily_city         (Delta, daily per city)
-  -> 05_checks            quality checks T1 to T6
-  -> 06_export            CSV in volume workspace.smogwatch.exports
-  gold -> Databricks dashboard, Power BI
-  04_ml, 07_eda, 08_streaming run on the same tables
-```
-
-## Repository
+Runs entirely on Databricks Free Edition. Start with GUIDE.md; the design and the team split are in PLAN.md.
 
 | Path | Contents |
 | --- | --- |
-| databricks/ | Notebooks 00 to 08 and validate.sql |
-| snowflake/ | Scripts 01 to 07, run in order |
-| postgres/ | Table, load script and validation |
-| src/ | Laptop versions of ingest and of the whole pipeline |
-| PLAN.md | Step by step instructions |
+| databricks.yml | Bundle: Lakeflow pipeline, main job, finish job, app |
+| notebooks/00_setup | Schema, volumes, review table |
+| notebooks/01_ingest | One FAERS quarter into the landing volume |
+| notebooks/02_pipeline | Lakeflow pipeline: Auto Loader, AUTO CDC, expectations, gold |
+| notebooks/03_enrich | ai_query drug name mapping, openFDA labels, Vector Search index |
+| notebooks/04_signals | PRR, ROR, IC, MGPS, MLflow run |
+| notebooks/05_judge | Label check: text match, retrieval, LLM judge, traces |
+| notebooks/06_triage | Feature table, candidates, registry, batch scoring, drift, monitor |
+| notebooks/07_serve | Model Serving endpoint |
+| notebooks/08_govern | Grants, dynamic view, row filter, column mask, Delta operations |
+| notebooks/09_evidence | Lineage, expectations, runs and more, exported as files |
+| app/ | Streamlit review app for Databricks Apps |
+| scripts/ | Laptop helpers: data download fallback, evidence download |
 
 ## Data
 
-- Open-Meteo, Zippenfenig, P. (2023), Zenodo, https://doi.org/10.5281/zenodo.7970649, CC BY 4.0
-- Air quality: Copernicus Atmosphere Monitoring Service (CAMS)
-- Weather: ERA5, Copernicus Climate Change Service
+- FDA Adverse Event Reporting System (FAERS) quarterly files, https://fis.fda.gov/extensions/FPD-QDE-FAERS/FPD-QDE-FAERS.html
+- openFDA drug label API, https://open.fda.gov/apis/drug/label/
 
-Air quality values are model estimates on a grid of about 45 km, not sensor readings. Unhealthy means US AQI 151 or higher (US EPA AQI technical assistance document).
+FAERS is spontaneous reporting. A signal is a reason to investigate, not evidence that a drug caused harm.
