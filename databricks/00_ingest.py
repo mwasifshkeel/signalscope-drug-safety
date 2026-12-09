@@ -1,8 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC Download hourly air quality and weather for eight cities from Open-Meteo straight into the raw volume.
-# MAGIC One CSV per source, city and year. Existing files are skipped, so a rerun continues where it stopped.
-# MAGIC If the workspace blocks outbound internet, run src/ingest.py on a laptop and upload the files instead.
+# MAGIC Ingest: hourly air quality and weather for eight cities from Open-Meteo into the raw volume.
+# MAGIC One CSV per source, city and year. Files already present are skipped.
 
 # COMMAND ----------
 import os
@@ -16,6 +15,7 @@ SCH = "smogwatch"
 spark.sql(f"CREATE SCHEMA IF NOT EXISTS {CAT}.{SCH}")
 spark.sql(f"CREATE VOLUME IF NOT EXISTS {CAT}.{SCH}.raw")
 base = f"/Volumes/{CAT}/{SCH}/raw"
+os.makedirs(base, exist_ok=True)
 
 CITIES = {
     "lahore": (31.5497, 74.3436),

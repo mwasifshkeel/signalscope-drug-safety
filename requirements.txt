@@ -1,5 +1,4 @@
-# Laptop steps: ingest fallback, Postgres check, Kafka demo
+# Laptop steps: ingest fallback and the Postgres check
 requests
 pandas
 psycopg2-binary
-kafka-python

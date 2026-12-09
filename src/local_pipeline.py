@@ -1,9 +1,7 @@
-"""Run the Databricks notebooks on a local Spark + Delta session.
+"""Run the Databricks notebooks on local Spark and Delta.
 
-The notebooks are plain .py exports. This runner rewrites the few lines that are
-Databricks specific (catalog name, volume path, CREATE VOLUME) and executes the
-cells in order. It is the fallback when the Free Edition workspace is unavailable
-and the way the pipeline is tested without one.
+Rewrites the Databricks specific lines (catalog name, volume paths, CREATE VOLUME)
+and executes the cells in order.
 """
 import argparse
 import os
@@ -18,7 +16,7 @@ from pyspark.sql import SparkSession
 os.environ.setdefault("MPLBACKEND", "Agg")
 warnings.filterwarnings("ignore", message="FigureCanvasAgg is non-interactive")
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NOTEBOOKS = ["00_ingest.py", "01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py", "05_checks.py", "06_export.py", "07_eda.py"]
+NOTEBOOKS = ["00_ingest.py", "01_bronze.py", "02_silver.py", "03_gold.py", "04_ml.py", "05_checks.py", "06_export.py", "07_eda.py", "08_streaming.py"]
 
 
 def get_spark(warehouse):
@@ -35,7 +33,7 @@ def get_spark(warehouse):
 
 
 def register_existing(spark, warehouse):
-    """The local catalog is in memory, so re-register Delta tables left by an earlier run."""
+    """Re-register Delta tables from an earlier run; the local catalog is in memory."""
     db = warehouse / "smogwatch.db"
     if not db.exists():
         return
@@ -46,10 +44,11 @@ def register_existing(spark, warehouse):
                       f"USING delta LOCATION '{table}'")
 
 
-def localise(src, raw_dir, export_dir):
+def localise(src, raw_dir, export_dir, stream_dir):
     src = src.replace('CAT = "workspace"', 'CAT = "spark_catalog"')
     src = src.replace('base = f"/Volumes/{CAT}/{SCH}/raw"', f'base = "{raw_dir}"')
     src = src.replace('out = f"/Volumes/{CAT}/{SCH}/exports"', f'out = "{export_dir}"')
+    src = src.replace('root = f"/Volumes/{CAT}/{SCH}/stream"', f'root = "{stream_dir}"')
     src = re.sub(r'^spark\.sql\(f"CREATE VOLUME.*\n', "", src, flags=re.M)
     return src
 
@@ -76,6 +75,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--raw", default=str(ROOT / "data/raw"))
     p.add_argument("--exports", default=str(ROOT / "data/gold"))
+    p.add_argument("--stream", default=str(ROOT / "data/stream"))
     p.add_argument("--warehouse", default=str(ROOT / "data/local_delta"))
     p.add_argument("--fresh", action="store_true", help="delete the local warehouse first")
     p.add_argument("--only", nargs="*", default=NOTEBOOKS)
@@ -86,7 +86,7 @@ def main():
     spark.sparkContext.setLogLevel("ERROR")
     for name in a.only:
         print(f"== {name}")
-        src = localise((ROOT / "databricks" / name).read_text(), a.raw, a.exports)
+        src = localise((ROOT / "databricks" / name).read_text(), a.raw, a.exports, a.stream)
         scope = {"spark": spark, "display": show}
         for code in cells(src):
             exec(code, scope)
