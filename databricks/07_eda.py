@@ -1,10 +1,7 @@
 # Databricks notebook source
 # MAGIC %md
 # MAGIC # Exploratory analysis
-# MAGIC Summary statistics, missing values, distributions, IQR outliers, correlation with weather,
-# MAGIC Lahore against Karachi in November, and month by city patterns. Heavy aggregation runs in Spark;
-# MAGIC only small results come back to pandas for plotting and tests.
-# MAGIC Figures are also written to the exports volume under figures/.
+# MAGIC Aggregation runs in Spark. Small results come back to pandas for charts and tests.
 
 # COMMAND ----------
 import io
@@ -12,7 +9,6 @@ import os
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pandas as pd
 from pyspark.sql import functions as F
 from scipy import stats
 

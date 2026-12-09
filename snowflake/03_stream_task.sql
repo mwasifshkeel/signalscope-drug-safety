@@ -27,5 +27,3 @@ WHEN NOT MATCHED THEN INSERT
           s.rain_sum, s.n_hours, s.unhealthy, s.unhealthy_next);
 
 ALTER TASK T_MERGE_DAILY RESUME;
--- For a quick demo run it by hand instead of waiting five minutes:
--- EXECUTE TASK T_MERGE_DAILY;

@@ -1,7 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC Quality checks T1 to T6. Prints PASS or FAIL per check and fails the run if any check fails.
-# MAGIC T7 (same row count in Databricks, Snowflake and Postgres) is compared by hand from the printed gold count.
+# MAGIC Quality checks T1 to T6. The notebook fails if any check fails.
 
 # COMMAND ----------
 import glob

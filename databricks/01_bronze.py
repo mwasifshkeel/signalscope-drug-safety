@@ -1,6 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC Bronze: raw CSV files loaded as-is. Every column stays a string.
+# MAGIC Bronze: raw CSV files loaded as they are. Every column stays a string.
 
 # COMMAND ----------
 from pyspark.sql import functions as F

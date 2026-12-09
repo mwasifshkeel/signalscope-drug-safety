@@ -1,8 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC Export gold to CSV in the exports volume, for Snowflake, Postgres and Power BI.
-# MAGIC The last 30 days go to a separate file for the incremental Snowflake demo.
-# MAGIC Download the files from Catalog > workspace > smogwatch > exports.
+# MAGIC Export: gold as CSV in the exports volume. The last 30 days also go to a separate increment file.
 
 # COMMAND ----------
 import os

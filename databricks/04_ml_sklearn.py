@@ -1,7 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC Fallback for 04_ml if MLlib is not available on serverless compute.
-# MAGIC Same features, same time split, same baseline, using scikit-learn on the small gold table.
+# MAGIC Next-day unhealthy air model with scikit-learn. Same features, split and baseline as 04_ml.
 
 # COMMAND ----------
 import pandas as pd

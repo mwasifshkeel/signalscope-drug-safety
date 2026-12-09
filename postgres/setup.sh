@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Local Postgres, standing in for a managed cloud database (Azure SQL, RDS).
-# Uses docker or podman if present, otherwise a conda postgresql under $PGHOME.
-# Loads data/gold/gld_daily_city_full.csv into smogwatch.gld_daily_city.
+# Start Postgres (docker, podman or a local install) and load the gold CSV.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CSV=data/gold/gld_daily_city_full.csv
-[ -f "$CSV" ] || { echo "missing $CSV, download it from the Databricks exports volume first"; exit 1; }
+[ -f "$CSV" ] || { echo "missing $CSV"; exit 1; }
 
 ENGINE=$(command -v docker || command -v podman || true)
 if [ -n "$ENGINE" ]; then

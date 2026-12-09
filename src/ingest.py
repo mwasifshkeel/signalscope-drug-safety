@@ -1,7 +1,6 @@
-"""Download hourly air quality and weather for eight Pakistani cities from Open-Meteo.
+"""Download hourly air quality and weather for eight cities from Open-Meteo into data/raw.
 
-One CSV per source, city and year goes to data/raw and is never edited afterwards.
-Existing files are skipped, so the script can be rerun safely.
+Same output as databricks/00_ingest.py. Files already present are skipped.
 """
 import argparse
 import logging
