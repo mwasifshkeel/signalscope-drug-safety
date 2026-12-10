@@ -16,6 +16,7 @@
 # MAGIC Everything is logged to MLflow, including the input tables as datasets, which links the run to its sources.
 
 # COMMAND ----------
+import logging
 import time
 
 import matplotlib.pyplot as plt
@@ -31,6 +32,8 @@ CAT = dbutils.widgets.get("catalog")
 SCH = dbutils.widgets.get("schema")
 T = lambda name: f"{CAT}.{SCH}.{name}"
 
+# Dataset profiling is not available on serverless and only logs noise
+logging.getLogger("mlflow.data").setLevel(logging.ERROR)
 mlflow.set_experiment("/Shared/signalscope/signals")
 MIN_N = 3
 POSITIVE_CONTROLS = [
@@ -61,11 +64,14 @@ def frequentist(df):
         F.percentile_approx(F.when(F.col("onset_days") >= 0, F.col("onset_days")), 0.5).alias("onset_median_days"))
     drug = df.groupBy("ingredient").agg(F.countDistinct("primaryid").alias("n1"))
     reac = df.groupBy("pt").agg(F.countDistinct("primaryid").alias("n_1"))
-    a, b, c = F.col("n11"), F.col("n1") - F.col("n11"), F.col("n_1") - F.col("n11")
-    d = F.lit(n_total) - a - b - c
+    # Doubles, because the chi square products overflow 64 bit integers
+    a = F.col("n11").cast("double")
+    b = F.col("n1").cast("double") - a
+    c = F.col("n_1").cast("double") - a
+    d = F.lit(float(n_total)) - a - b - c
     se = F.sqrt(1 / a + 1 / F.greatest(b, F.lit(0.5)) + 1 / F.greatest(c, F.lit(0.5)) + 1 / d)
     ror = (a * d) / (F.greatest(b, F.lit(0.5)) * F.greatest(c, F.lit(0.5)))
-    expected = F.col("n1") * F.col("n_1") / F.lit(n_total)
+    expected = F.col("n1").cast("double") * F.col("n_1").cast("double") / F.lit(float(n_total))
     prr = (a / (a + b)) / (F.greatest(c, F.lit(0.5)) / (c + d))
     chi2 = (F.lit(n_total) * F.pow(F.abs(a * d - b * c) - F.lit(n_total) / 2, 2)) / ((a + b) * (c + d) * (a + c) * (b + d))
     ic = F.log2((a + 0.5) / (expected + 0.5))
@@ -161,7 +167,8 @@ with mlflow.start_run(run_name="signals_mgps") as run:
         part = results[name][["ingredient", "pt", "n11", "ror025", "eb05", "is_signal"]].rename(
             columns={"n11": f"{name}_n11", "ror025": f"{name}_ror025", "eb05": f"{name}_eb05", "is_signal": f"{name}_signal"})
         sig = sig.merge(part, on=["ingredient", "pt"], how="left")
-    sig[["prior_signal", "recent_signal"]] = sig[["prior_signal", "recent_signal"]].fillna(False).astype(bool)
+    for col in ("prior_signal", "recent_signal"):
+        sig[col] = sig[col].eq(True)
     sig["emerging"] = sig.recent_signal & ~sig.prior_signal
     sig["run_id"] = run.info.run_id
 
@@ -208,8 +215,17 @@ cols = ["ingredient", "pt", "n11", "n1", "n_1", "n_total", "expected", "prr", "p
         "ic", "ic025", "ebgm", "eb05", "flag_prr", "flag_ror", "flag_ic", "flag_ebgm", "methods_flagged", "is_signal",
         "onset_median_days", "prior_n11", "prior_ror025", "prior_eb05", "prior_signal", "recent_n11", "recent_ror025",
         "recent_eb05", "recent_signal", "emerging", "run_id"]
-out = spark.createDataFrame(sig[cols]).withColumn("computed_at", F.current_timestamp())
-out.write.mode("overwrite").option("overwriteSchema", "true").clusterBy("ingredient").saveAsTable(T("gld_signals"))
+# Serverless limits the size of a DataFrame built from local data, so rows are staged in batches and
+# then published in one write, which keeps the table history at one version per run
+BATCH = 100_000
+STAGE = T("tmp_signals_stage")
+schema = spark.createDataFrame(sig[cols].head(1000)).schema
+spark.sql(f"DROP TABLE IF EXISTS {STAGE}")
+for start in range(0, len(sig), BATCH):
+    spark.createDataFrame(sig[cols].iloc[start:start + BATCH], schema).write.mode("append").saveAsTable(STAGE)
+(spark.table(STAGE).withColumn("computed_at", F.current_timestamp())
+ .write.mode("overwrite").option("overwriteSchema", "true").clusterBy("ingredient").saveAsTable(T("gld_signals")))
+spark.sql(f"DROP TABLE {STAGE}")
 spark.sql(f"ALTER TABLE {T('gld_signals')} SET TBLPROPERTIES (delta.enableChangeDataFeed = true)")
 spark.sql(f"COMMENT ON TABLE {T('gld_signals')} IS 'Gold: disproportionality statistics for every ingredient and reaction pair with at least 3 cases. is_signal when PRR, ROR, IC and EBGM all flag it. emerging when a signal in the later quarters but not the earlier ones.'")
 display(spark.sql(f"""SELECT count(*) pairs, sum(int(is_signal)) signals, sum(int(emerging)) emerging,

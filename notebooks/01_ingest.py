@@ -5,7 +5,7 @@
 # MAGIC `landing/faers/<table>/<quarter>.txt`. Auto Loader in the pipeline picks the files up from there.
 # MAGIC
 # MAGIC The job runs this notebook once per quarter through a for-each task. A quarter whose files are
-# MAGIC already in the volume is skipped, so files uploaded from a laptop (scripts/get_data.py) are reused.
+# MAGIC already in the volume is skipped, so files uploaded from a laptop are reused.
 
 # COMMAND ----------
 import os
@@ -60,8 +60,8 @@ except requests.RequestException as e:
     raise RuntimeError(
         f"Could not download {URL}: {e}\n"
         "Serverless outbound access may not include fis.fda.gov. "
-        "Run scripts/get_data.py on a laptop to download "
-        "and upload the files, then rerun this task."
+        "Download the quarter zip on a laptop, upload its text "
+        "files to the landing volume, then rerun this task."
     )
 
 size = os.path.getsize(zpath)

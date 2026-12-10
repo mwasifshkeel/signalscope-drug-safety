@@ -13,16 +13,17 @@
 # MAGIC Unlabeled signals then get a short reviewer note written with `ai_query`.
 
 # COMMAND ----------
-# MAGIC %pip install -q databricks-vectorsearch
+# MAGIC %pip install -q databricks-ai-search
 # MAGIC %restart_python
 
 # COMMAND ----------
+import logging
 import re
 import time
 
 import mlflow
 import pandas as pd
-from databricks.vector_search.client import VectorSearchClient
+from databricks.ai_search.client import AISearchClient
 from mlflow.deployments import get_deploy_client
 from mlflow.entities import SpanType
 from pyspark.sql import functions as F
@@ -30,15 +31,27 @@ from pyspark.sql import functions as F
 dbutils.widgets.text("catalog", "workspace")
 dbutils.widgets.text("schema", "signalscope")
 dbutils.widgets.text("llm_endpoint", "databricks-meta-llama-3-3-70b-instruct")
-dbutils.widgets.text("judge_limit", "150")
+dbutils.widgets.text("judge_limit", "300")
+dbutils.widgets.text("judge_min_cases", "50")
+dbutils.widgets.text("judge_per_drug", "5")
 CAT = dbutils.widgets.get("catalog")
 SCH = dbutils.widgets.get("schema")
 LLM = dbutils.widgets.get("llm_endpoint")
 LIMIT = int(dbutils.widgets.get("judge_limit"))
+MIN_CASES = int(dbutils.widgets.get("judge_min_cases"))
+PER_DRUG = int(dbutils.widgets.get("judge_per_drug"))
+# MedDRA terms about how a product was used or whether it worked, which are not candidate adverse reactions
+NOT_REACTIONS = ["Off label use", "Product use in unapproved indication", "Drug ineffective",
+                 "Drug effective for unapproved indication", "Drug intolerance", "Condition aggravated",
+                 "Therapeutic product effect incomplete", "Therapy non-responder", "Treatment failure",
+                 "Therapy interrupted", "Therapy cessation", "Product use issue", "Product quality issue",
+                 "Incorrect dose administered", "Inappropriate schedule of product administration",
+                 "Product dose omission issue", "Wrong technique in product usage process", "No adverse event"]
 T = lambda name: f"{CAT}.{SCH}.{name}"
 
+logging.getLogger("mlflow.data").setLevel(logging.ERROR)
 mlflow.set_experiment("/Shared/signalscope/label_judge")
-index = VectorSearchClient(disable_notice=True).get_index("signalscope-vs", T("ref_label_chunks_idx"))
+index = AISearchClient(disable_notice=True).get_index("signalscope-vs", T("ref_label_chunks_idx"))
 llm = get_deploy_client("databricks")
 
 # COMMAND ----------
@@ -112,13 +125,21 @@ def judge(ingredient, pt):
             "section": chunks[0]["section"], "set_id": chunks[0]["set_id"]}
 
 
+# The judge budget goes to unmatched signals with enough cases to review, a few per drug so that one
+# reporting cluster does not take all of it, strongest first
+skip = ", ".join(f"'{t}'" for t in NOT_REACTIONS)
 todo = spark.sql(f"""
-SELECT c.ingredient, c.pt FROM candidates c LEFT ANTI JOIN exact e USING (ingredient, pt)
-WHERE c.has_label ORDER BY c.eb05 DESC LIMIT {LIMIT}""").toPandas()
+SELECT ingredient, pt FROM (
+  SELECT c.ingredient, c.pt, c.eb05,
+         row_number() OVER (PARTITION BY c.ingredient ORDER BY c.eb05 DESC, c.pt) AS rank_in_drug
+  FROM candidates c LEFT ANTI JOIN exact e USING (ingredient, pt)
+  WHERE c.has_label AND c.n11 >= {MIN_CASES} AND c.pt NOT IN ({skip}))
+WHERE rank_in_drug <= {PER_DRUG} ORDER BY eb05 DESC LIMIT {LIMIT}""").toPandas()
 calib = spark.sql("SELECT ingredient, pt FROM exact ORDER BY rand(7) LIMIT 40").toPandas()
 
 with mlflow.start_run(run_name="label_judge") as run:
-    mlflow.log_params({"llm_endpoint": LLM, "judge_limit": LIMIT, "retrieval_k": 4,
+    mlflow.log_params({"llm_endpoint": LLM, "judge_limit": LIMIT, "judge_min_cases": MIN_CASES,
+                       "judge_per_drug": PER_DRUG, "retrieval_k": 4,
                        "vector_index": T("ref_label_chunks_idx")})
     mlflow.log_text(PROMPT, "prompt.txt")
     mlflow.log_input(mlflow.data.load_delta(table_name=T("gld_signals"), name="gld_signals"), context="signals")
@@ -164,7 +185,7 @@ spark.createDataFrame(judged.astype(object).where(judged.notna(), None),
 spark.sql(f"""
 CREATE OR REPLACE TABLE {T('gld_signal_label')}
 CLUSTER BY (ingredient)
-COMMENT 'Gold: label status of every signal. LABELED_EXACT by text match, LABELED or NOT_LABELED or UNCLEAR by the LLM judge, NO_LABEL when no openFDA label was fetched, NOT_JUDGED when over the judge limit'
+COMMENT 'Gold: label status of every signal. LABELED_EXACT by text match, LABELED or NOT_LABELED or UNCLEAR by the LLM judge, NO_LABEL when no openFDA label was fetched, NOT_JUDGED when outside the judge selection'
 TBLPROPERTIES (delta.enableChangeDataFeed = true)
 AS
 SELECT c.ingredient, c.pt,
@@ -183,19 +204,21 @@ LEFT JOIN exact e USING (ingredient, pt)
 LEFT JOIN llm_judged j USING (ingredient, pt)
 """)
 
+# The limit sits in the inner query, so the model is only called for the rows that are kept
 spark.sql(f"""
 MERGE INTO {T('gld_signal_label')} t
 USING (
-  SELECT l.ingredient, l.pt,
+  SELECT ingredient, pt,
          ai_query('{LLM}', concat(
-           'Write two plain sentences for a drug safety reviewer. Drug: ', l.ingredient,
-           '. Reaction: ', l.pt, '. Cases: ', s.n11, '. Expected by chance: ', round(s.expected, 1),
-           '. EB05: ', round(s.eb05, 2), '. Median days from therapy start: ', coalesce(cast(s.onset_median_days AS STRING), 'unknown'),
+           'Write two plain sentences for a drug safety reviewer. Drug: ', ingredient,
+           '. Reaction: ', pt, '. Cases: ', n11, '. Expected by chance: ', round(expected, 1),
+           '. EB05: ', round(eb05, 2), '. Median days from therapy start: ', coalesce(cast(onset_median_days AS STRING), 'unknown'),
            '. The reaction was not found on the current US label. Say what should be checked next. No preamble.'),
            failOnError => false).result AS note
-  FROM {T('gld_signal_label')} l JOIN {T('gld_signals')} s USING (ingredient, pt)
-  WHERE l.label_status = 'NOT_LABELED'
-  ORDER BY s.eb05 DESC LIMIT 25) n
+  FROM (SELECT l.ingredient, l.pt, s.n11, s.expected, s.eb05, s.onset_median_days
+        FROM {T('gld_signal_label')} l JOIN {T('gld_signals')} s USING (ingredient, pt)
+        WHERE l.label_status = 'NOT_LABELED'
+        ORDER BY s.eb05 DESC LIMIT 25)) n
 ON t.ingredient = n.ingredient AND t.pt = n.pt
 WHEN MATCHED THEN UPDATE SET t.ai_note = n.note
 """)

@@ -9,12 +9,14 @@
 # MAGIC 3. A Vector Search delta sync index over the chunks is created or synced. `05_judge` uses it.
 
 # COMMAND ----------
-# MAGIC %pip install -q databricks-vectorsearch
+# MAGIC %pip install -q databricks-ai-search
 # MAGIC %restart_python
 
 # COMMAND ----------
 import json
 import os
+import shutil
+import tempfile
 import time
 import urllib.parse
 
@@ -146,15 +148,23 @@ def fetch_label(ingredient):
 new = [i for i in top if i not in have]
 print(f"{len(top)} ingredients wanted, {len(have)} already fetched, {len(new)} to fetch")
 fetched = 0
-with open(LABEL_FILE, "a") as f:
-    for ing in new:
-        try:
-            f.write(json.dumps(fetch_label(ing)) + "\n")
-            fetched += 1
-        except requests.RequestException as e:
-            print("stopped at", ing, e)
-            break
-        time.sleep(0.3)
+if new:
+    # Volumes do not support appends, so the cache is extended on local disk and copied back
+    with tempfile.TemporaryDirectory() as tmp:
+        local = os.path.join(tmp, "labels.jsonl")
+        if os.path.exists(LABEL_FILE):
+            shutil.copyfile(LABEL_FILE, local)
+        with open(local, "a", encoding="utf-8") as f:
+            for ing in new:
+                try:
+                    f.write(json.dumps(fetch_label(ing)) + "\n")
+                    fetched += 1
+                except requests.RequestException as e:
+                    print("stopped at", ing, type(e).__name__)
+                    break
+                time.sleep(0.3)
+        if fetched:
+            shutil.copyfile(local, LABEL_FILE)
 print("fetched", fetched)
 
 # COMMAND ----------
@@ -171,7 +181,7 @@ chunks = (sections
           .withColumn("starts", F.sequence(F.lit(0), F.greatest(F.length("text") - 1, F.lit(0)), F.lit(STEP)))
           .withColumn("start", F.explode("starts"))
           .withColumn("chunk_text", F.substring("text", F.col("start") + 1, CHUNK))
-          .withColumn("chunk_id", F.concat_ws(":", "set_id", "section", F.col("start").cast("string")))
+          .withColumn("chunk_id", F.concat_ws(":", "set_id", "section", F.col("start").cast("string"), "ingredient"))
           .select("chunk_id", "ingredient", "set_id", "brand", "effective_time", "section", "start", "chunk_text"))
 
 spark.sql(f"""
@@ -183,9 +193,18 @@ CLUSTER BY (ingredient)
 COMMENT 'openFDA label sections split into overlapping 1500 character chunks, source of the vector index'
 TBLPROPERTIES (delta.enableChangeDataFeed = true)
 """)
+# Salt and base names can share one label, so a chunk belongs to an ingredient and a label.
+# Ids shared by two ingredients would collapse to one row in the vector index, so they are rewritten.
+spark.sql(f"""
+MERGE INTO {T('ref_label_chunks')} t
+USING (SELECT chunk_id FROM {T('ref_label_chunks')} GROUP BY chunk_id HAVING count(*) > 1) d
+ON t.chunk_id = d.chunk_id
+WHEN MATCHED THEN DELETE
+""")
 chunks.createOrReplaceTempView("new_chunks")
 spark.sql(f"""
-MERGE INTO {T('ref_label_chunks')} t USING new_chunks s ON t.chunk_id = s.chunk_id
+MERGE INTO {T('ref_label_chunks')} t USING new_chunks s
+ON t.ingredient = s.ingredient AND t.set_id = s.set_id AND t.section = s.section AND t.start = s.start
 WHEN NOT MATCHED THEN INSERT *
 """)
 display(spark.sql(f"""SELECT count(DISTINCT ingredient) AS ingredients, count(*) AS chunks,
@@ -195,31 +214,46 @@ display(spark.sql(f"""SELECT count(DISTINCT ingredient) AS ingredients, count(*)
 # MAGIC %md ## 4. Vector Search endpoint and delta sync index (Databricks managed embeddings)
 
 # COMMAND ----------
-from databricks.vector_search.client import VectorSearchClient
+from databricks.ai_search.client import AISearchClient
 
-vsc = VectorSearchClient(disable_notice=True)
-endpoints = [e["name"] for e in vsc.list_endpoints().get("endpoints", [])]
-if VS_ENDPOINT not in endpoints:
+vsc = AISearchClient(disable_notice=True)
+if VS_ENDPOINT not in [e["name"] for e in vsc.list_endpoints().get("endpoints", [])]:
     vsc.create_endpoint_and_wait(name=VS_ENDPOINT, endpoint_type="STANDARD")
 print("endpoint ready:", VS_ENDPOINT)
 
-try:
-    index = vsc.get_index(VS_ENDPOINT, VS_INDEX)
-    index.sync()
-    print("sync started for", VS_INDEX)
-except Exception:
+if VS_INDEX in [i["name"] for i in vsc.list_indexes(VS_ENDPOINT).get("vector_indexes", [])]:
+    index = vsc.get_index(endpoint_name=VS_ENDPOINT, index_name=VS_INDEX)
+    print("reusing index:", VS_INDEX)
+else:
     index = vsc.create_delta_sync_index(
         endpoint_name=VS_ENDPOINT, index_name=VS_INDEX, source_table_name=T("ref_label_chunks"),
         pipeline_type="TRIGGERED", primary_key="chunk_id", embedding_source_column="chunk_text",
         embedding_model_endpoint_name=EMB, columns_to_sync=["chunk_id", "ingredient", "section", "set_id", "chunk_text"])
     print("index created:", VS_INDEX)
 
-for _ in range(120):
-    status = index.describe().get("status", {})
-    if status.get("detailed_state") in ("ONLINE", "ONLINE_NO_PENDING_UPDATE"):
-        break
-    time.sleep(30)
-print(json.dumps({k: status.get(k) for k in ("detailed_state", "indexed_row_count", "ready")}, indent=1))
+
+def wait_for_index(rows=0, hours=5):
+    """Wait until the index is idle and holds at least `rows` rows. A first build takes hours on Free Edition."""
+    deadline, seen = time.time() + hours * 3600, None
+    while time.time() < deadline:
+        status = index.describe().get("status", {})
+        state, indexed = status.get("detailed_state", "UNKNOWN"), status.get("indexed_row_count") or 0
+        if (state, indexed) != seen:
+            print(state, "| indexed rows:", indexed)
+            seen = (state, indexed)
+        if "FAILED" in state:
+            raise RuntimeError(str(status))
+        if status.get("ready") and state == "ONLINE_NO_PENDING_UPDATE" and indexed >= rows:
+            return indexed
+        time.sleep(30)
+    raise TimeoutError(f"index not ready after {hours} hours")
+
+
+# A sync is refused while the index is still building, so wait for idle first
+chunk_rows = spark.table(T("ref_label_chunks")).count()
+if wait_for_index() != chunk_rows:
+    index.sync()
+    wait_for_index(chunk_rows)
 
 hits = index.similarity_search(query_text="rhabdomyolysis muscle breakdown", columns=["ingredient", "section", "chunk_text"],
                                filters={"ingredient": top[0]}, num_results=3)
