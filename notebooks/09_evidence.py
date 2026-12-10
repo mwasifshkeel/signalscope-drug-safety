@@ -4,17 +4,13 @@
 # MAGIC Writes everything the report needs into `/Volumes/<catalog>/<schema>/evidence/run_<timestamp>/` as CSV, JSON and
 # MAGIC one Markdown summary: table sizes and history, pipeline expectations from the event log, Unity Catalog lineage,
 # MAGIC MLflow runs and registry, the serving endpoint, grants, job runs, and the Genie space.
-# MAGIC `scripts/collect_evidence.py` on the laptop downloads the newest folder.
+# MAGIC Download the newest folder with `databricks fs cp -r`.
 # MAGIC A section that fails (a system table that is not enabled, for example) is recorded and skipped.
-
-# COMMAND ----------
-# MAGIC %pip install -q -U databricks-sdk
-# MAGIC %restart_python
 
 # COMMAND ----------
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 
 import mlflow
 import pandas as pd
@@ -30,7 +26,7 @@ w = WorkspaceClient()
 mlflow.set_registry_uri("databricks-uc")
 client = MlflowClient()
 
-OUT = f"/Volumes/{CAT}/{SCH}/evidence/run_{datetime.utcnow():%Y%m%d_%H%M%S}"
+OUT = f"/Volumes/{CAT}/{SCH}/evidence/run_{datetime.now(timezone.utc):%Y%m%d_%H%M%S}"
 os.makedirs(OUT, exist_ok=True)
 summary, problems = [], []
 
@@ -52,21 +48,26 @@ def section(name):
     return wrap
 
 
-tables = [r.tableName for r in spark.sql(f"SHOW TABLES IN {S}").collect() if not r.isTemporary]
+# The vector index (FOREIGN) and internal tables cannot be queried; views have no history or file details
+KINDS = {r.table_name: r.table_type for r in spark.sql(f"""
+    SELECT table_name, table_type FROM {CAT}.information_schema.tables
+    WHERE table_schema = '{SCH}' AND table_type <> 'FOREIGN'
+      AND NOT startswith(table_name, '__') AND NOT startswith(table_name, 'event_log_')""").collect()}
 
 # COMMAND ----------
 @section("tables")
 def _():
     rows = []
-    for t in tables:
-        d = spark.sql(f"DESCRIBE DETAIL {S}.{t}").first().asDict()
-        if d["format"] != "delta":
-            continue
-        h = spark.sql(f"DESCRIBE HISTORY {S}.{t}")
+    for t, kind in sorted(KINDS.items()):
         c = spark.sql(f"DESCRIBE EXTENDED {S}.{t}").where("col_name = 'Comment'").select("data_type").first()
-        rows.append({"table": t, "rows": spark.table(f"{S}.{t}").count(), "files": d["numFiles"],
-                     "size_mb": round(d["sizeInBytes"] / 1e6, 2), "clustering": ",".join(d["clusteringColumns"] or []),
-                     "versions": h.count(), "last_operation": h.first()["operation"], "comment": c[0] if c else ""})
+        row = {"table": t, "type": kind, "rows": spark.table(f"{S}.{t}").count(), "comment": c[0] if c else ""}
+        if kind in ("MANAGED", "STREAMING_TABLE"):
+            d = spark.sql(f"DESCRIBE DETAIL {S}.{t}").first().asDict()
+            h = spark.sql(f"DESCRIBE HISTORY {S}.{t}")
+            row.update({"files": d["numFiles"], "size_mb": round(d["sizeInBytes"] / 1e6, 2),
+                        "clustering": ",".join(d["clusteringColumns"] or []), "versions": h.count(),
+                        "last_operation": h.first()["operation"]})
+        rows.append(row)
     save("tables", pd.DataFrame(rows))
 
 
@@ -179,8 +180,10 @@ def _():
     frames = []
     for exp in ("label_judge",):
         e = mlflow.get_experiment_by_name(f"/Shared/signalscope/{exp}")
-        tr = mlflow.search_traces(experiment_ids=[e.experiment_id], max_results=300)
-        frames.append(tr[["trace_id", "timestamp_ms", "execution_time_ms", "status"]] if len(tr) else tr)
+        tr = mlflow.search_traces(locations=[e.experiment_id], max_results=300)
+        wanted = ("trace_id", "request_id", "timestamp_ms", "request_time", "execution_time_ms", "execution_duration",
+                  "status", "state")
+        frames.append(tr[[c for c in wanted if c in tr.columns]])
     save("mlflow_traces", pd.concat(frames), "one row per judged signal, each with retrieval and LLM spans")
 
 
@@ -188,7 +191,8 @@ def _():
 def _():
     rows = []
     for name in (f"{S}.triage_model", f"{S}.triage_model_fe"):
-        for v in client.search_model_versions(f"name = '{name}'"):
+        for found in client.search_model_versions(f"name = '{name}'"):
+            v = client.get_model_version(name, found.version)  # search results leave out aliases and tags
             rows.append({"model": name, "version": v.version, "aliases": ",".join(v.aliases), "run_id": v.run_id,
                          "created": datetime.fromtimestamp(v.creation_timestamp / 1000), **{f"tag_{k}": t for k, t in v.tags.items()}})
     save("model_registry", pd.DataFrame(rows))
@@ -201,10 +205,8 @@ def _():
     save("serving_endpoint", pd.DataFrame([{"name": ep.name, "ready": ep.state.ready.value, "model": cfg.entity_name,
                                             "version": cfg.entity_version, "workload": cfg.workload_size,
                                             "scale_to_zero": cfg.scale_to_zero_enabled}]))
-    try:
+    if "signalscope-triage_request_response" in KINDS:
         save("serving_logs", spark.sql(f"SELECT * FROM {S}.`signalscope-triage_request_response` LIMIT 1000"))
-    except Exception:
-        pass
 
 
 # COMMAND ----------
@@ -264,11 +266,13 @@ def _():
     save("drift", spark.table(f"{S}.mon_feature_drift"))
     save("triage_by_quarter", spark.sql(f"""SELECT quarter, count(*) cases, sum(alert) alerts,
         round(sum(alert * label) / sum(alert) * 100, 1) precision_pct, round(sum(alert * label) / sum(label) * 100, 1) recall_pct
-        FROM {S}.prd_case_triage GROUP BY quarter ORDER BY quarter"""))
+        FROM {S}.v_case_triage_current GROUP BY quarter ORDER BY quarter"""))
+    save("drift_windows", spark.table(f"{S}.mon_drift_windows").orderBy("window_start", "feature"))
+    save("monitor_runs", spark.table(f"{S}.mon_run_log").drop("score_histogram").orderBy("run_at"))
     save("app_reviews", spark.table(f"{S}.app_reviews"))
 
 # COMMAND ----------
-md = [f"# SignalScope evidence {datetime.utcnow():%Y-%m-%d %H:%M} UTC", "", f"Catalog and schema: `{S}`", "",
+md = [f"# SignalScope evidence {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC", "", f"Catalog and schema: `{S}`", "",
       "| File | Rows | Note |", "| --- | --- | --- |"]
 md += [f"| {n}.csv | {r} | {note} |" for n, r, note in summary]
 if problems:
