@@ -1,28 +1,56 @@
 # SignalScope
 
-Detecting Unlabeled Drug Safety Signals in FDA Adverse Event Reports with a Governed Databricks Lakehouse, Disproportionality Mining and LLM Label Verification.
+Finds drug side effects that are reported to the FDA far more often than chance explains, and checks whether the
+official label already warns about them. Built entirely on Databricks Free Edition.
 
-Runs entirely on Databricks Free Edition. Start with GUIDE.md; the design and the team split are in PLAN.md.
+## Team
+
+| Name                   | GitHub                                         |
+| ---------------------- | ---------------------------------------------- |
+| Muhammad Muntazar      | [@Muntazar](https://github.com/Muntazar)       |
+| Muhammad Wasif Shakeel | [@Overproness](https://github.com/Overproness) |
+| Adyaan Ahmed           | [@Adyaan](https://github.com/Adyaan)           |
+
+## What it does
+
+1. Loads eight quarters of FDA adverse event reports (FAERS) through a Lakeflow pipeline.
+2. Detects signals with four standard methods: PRR, ROR, information component and MGPS.
+3. Checks each signal against the drug label using text search, Vector Search and an LLM judge.
+4. Ranks incoming reports by risk of death with a model that is served and monitored for drift.
+5. Shows results in a review app, an AI/BI dashboard and Genie, governed by Unity Catalog.
+
+## Run it
+
+```bash
+databricks bundle deploy
+databricks bundle run signalscope_job          # data, signals, label check, model, monitoring
+databricks bundle run signalscope_app          # review app
+databricks bundle run signalscope_finish_job   # governance and evidence export
+```
+
+The `signalscope_monitoring` job runs on its own every two days.
+
+## Layout
 
 | Path | Contents |
 | --- | --- |
-| databricks.yml | Bundle: Lakeflow pipeline, main job, finish job, app |
+| databricks.yml | Pipeline, jobs and app |
 | notebooks/00_setup | Schema, volumes, review table |
 | notebooks/01_ingest | One FAERS quarter into the landing volume |
-| notebooks/02_pipeline | Lakeflow pipeline: Auto Loader, AUTO CDC, expectations, gold |
-| notebooks/03_enrich | ai_query drug name mapping, openFDA labels, Vector Search index |
-| notebooks/04_signals | PRR, ROR, IC, MGPS, MLflow run |
-| notebooks/05_judge | Label check: text match, retrieval, LLM judge, traces |
-| notebooks/06_triage | Feature table, candidates, registry, batch scoring, drift, monitor |
-| notebooks/07_serve | Model Serving endpoint |
-| notebooks/08_govern | Grants, dynamic view, row filter, column mask, Delta operations |
-| notebooks/09_evidence | Lineage, expectations, runs and more, exported as files |
-| app/ | Streamlit review app for Databricks Apps |
-| scripts/ | Laptop helpers: data download fallback, evidence download |
+| notebooks/02_pipeline | Bronze, silver and gold tables |
+| notebooks/03_enrich | Drug names, label text, vector index |
+| notebooks/04_signals | Signal statistics |
+| notebooks/05_judge | Label check |
+| notebooks/06_triage | Feature table, model training and registry |
+| notebooks/07_serve | Model serving endpoint |
+| notebooks/08_govern | Permissions, row filter, column mask, Delta operations |
+| notebooks/09_evidence | Run evidence exported as files |
+| notebooks/10_monitor | Batch scoring and drift |
+| app/ | Streamlit review app |
 
 ## Data
 
-- FDA Adverse Event Reporting System (FAERS) quarterly files, https://fis.fda.gov/extensions/FPD-QDE-FAERS/FPD-QDE-FAERS.html
-- openFDA drug label API, https://open.fda.gov/apis/drug/label/
+- [FDA Adverse Event Reporting System](https://fis.fda.gov/extensions/FPD-QDE-FAERS/FPD-QDE-FAERS.html), quarterly files
+- [openFDA drug label API](https://open.fda.gov/apis/drug/label/)
 
-FAERS is spontaneous reporting. A signal is a reason to investigate, not evidence that a drug caused harm.
+Reports are voluntary and unverified. A signal is a reason to investigate, not proof that a drug caused harm.
