@@ -118,6 +118,15 @@ resources:
               catalog: "{{job.parameters.catalog}}"
               schema: "{{job.parameters.schema}}"
 
+        - task_key: monitor
+          depends_on:
+            - task_key: triage
+          notebook_task:
+            notebook_path: ./notebooks/10_monitor.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
         - task_key: promoted
           depends_on:
             - task_key: triage
@@ -132,6 +141,27 @@ resources:
               outcome: "true"
           notebook_task:
             notebook_path: ./notebooks/07_serve.py
+            base_parameters:
+              catalog: "{{job.parameters.catalog}}"
+              schema: "{{job.parameters.schema}}"
+
+    signalscope_monitoring_job:
+      name: signalscope_monitoring
+      description: Every two days, score with the champion model, measure drift and refresh the quality monitor
+      max_concurrent_runs: 1
+      parameters:
+        - name: catalog
+          default: ${var.catalog}
+        - name: schema
+          default: ${var.schema}
+      schedule:
+        quartz_cron_expression: "0 0 6 1/2 * ?"
+        timezone_id: Asia/Karachi
+        pause_status: UNPAUSED
+      tasks:
+        - task_key: monitor
+          notebook_task:
+            notebook_path: ./notebooks/10_monitor.py
             base_parameters:
               catalog: "{{job.parameters.catalog}}"
               schema: "{{job.parameters.schema}}"

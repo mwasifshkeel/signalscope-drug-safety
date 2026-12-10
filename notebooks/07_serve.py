@@ -7,10 +7,6 @@
 # MAGIC the SDK, and SQL through `ai_query` on a custom model.
 
 # COMMAND ----------
-# MAGIC %pip install -q -U databricks-sdk
-# MAGIC %restart_python
-
-# COMMAND ----------
 import time
 from datetime import timedelta
 
@@ -64,16 +60,17 @@ for c, p in zip(cases, res.predictions):
 
 # COMMAND ----------
 try:
+    # Rows are picked first: ai_query beside ORDER BY and LIMIT would score all cases before limiting
     display(spark.sql(f"""
-    SELECT f.primaryid, c.died AS died,
+    SELECT primaryid, died,
            ai_query('{ENDPOINT}', named_struct(
-             'age_years', f.age_years, 'wt_kg', f.wt_kg, 'n_drugs', f.n_drugs, 'n_suspect', f.n_suspect,
-             'n_concomitant', f.n_concomitant, 'reporter_us', f.reporter_us, 'reporter_hcp', f.reporter_hcp,
-             'is_followup', f.is_followup, 'from_manufacturer', f.from_manufacturer, 'sex', f.sex,
-             'occp_cod', f.occp_cod, 'rept_cod', f.rept_cod, 'age_grp', f.age_grp,
-             'suspect_ingredients', f.suspect_ingredients, 'indications', f.indications),
+             'age_years', age_years, 'wt_kg', wt_kg, 'n_drugs', n_drugs, 'n_suspect', n_suspect,
+             'n_concomitant', n_concomitant, 'reporter_us', reporter_us, 'reporter_hcp', reporter_hcp,
+             'is_followup', is_followup, 'from_manufacturer', from_manufacturer, 'sex', sex,
+             'occp_cod', occp_cod, 'rept_cod', rept_cod, 'age_grp', age_grp,
+             'suspect_ingredients', suspect_ingredients, 'indications', indications),
              returnType => 'DOUBLE') AS death_probability
-    FROM {CAT}.{SCH}.ftr_case f JOIN {CAT}.{SCH}.gld_case c USING (primaryid)
-    ORDER BY c.died DESC, f.primaryid LIMIT 20"""))
+    FROM (SELECT f.*, c.died FROM {CAT}.{SCH}.ftr_case f JOIN {CAT}.{SCH}.gld_case c USING (primaryid)
+          ORDER BY c.died DESC, f.primaryid LIMIT 20)"""))
 except Exception as e:
     print("ai_query on the custom endpoint is not available here:", str(e)[:300])

@@ -14,12 +14,14 @@
 # MAGIC   lineage to the feature table and is used for batch scoring) and `triage_model` (plain MLflow model for the
 # MAGIC   serving endpoint, because Free Edition has no online feature store).
 # MAGIC - The new version becomes `challenger`; it becomes `champion` only if it beats the current champion on test PR AUC.
+# MAGIC - Batch scoring, drift and the quality monitor follow in `10_monitor`.
 
 # COMMAND ----------
 # MAGIC %pip install -q databricks-feature-engineering
 # MAGIC %restart_python
 
 # COMMAND ----------
+import logging
 import matplotlib.pyplot as plt
 import mlflow
 import numpy as np
@@ -48,6 +50,7 @@ SCH = dbutils.widgets.get("schema")
 T = lambda name: f"{CAT}.{SCH}.{name}"
 
 mlflow.set_registry_uri("databricks-uc")
+logging.getLogger("mlflow.data").setLevel(logging.ERROR)
 mlflow.set_experiment("/Shared/signalscope/triage")
 fe = FeatureEngineeringClient()
 client = MlflowClient()
@@ -228,7 +231,7 @@ plt.show()
 wrapped = DeathProbability(best)
 example = test[FEATURES].head(5)
 signature = infer_signature(example, wrapped.predict(example))
-info = mlflow.sklearn.log_model(wrapped, "model", signature=signature, input_example=example,
+info = mlflow.sklearn.log_model(wrapped, name="model", signature=signature, input_example=example,
                                 registered_model_name=MODEL)
 fe.log_model(model=wrapped, artifact_path="model_fe", flavor=mlflow.sklearn, training_set=training_set,
              registered_model_name=MODEL_FE)
@@ -250,6 +253,7 @@ for name, v in ((MODEL, new_v), (MODEL_FE, new_fe_v)):
     client.set_model_version_tag(name, str(v), "test_pr_auc", f"{test_m['test_pr_auc']:.5f}")
     client.set_model_version_tag(name, str(v), "alert_threshold", f"{threshold:.6f}")
     client.set_model_version_tag(name, str(v), "candidate", BEST)
+    client.set_model_version_tag(name, str(v), "test_quarters", ",".join(TEST_Q))
 
 try:
     champ = client.get_model_version_by_alias(MODEL, "champion")
@@ -257,92 +261,12 @@ try:
 except Exception:
     champ, champ_auc = None, -1.0
 
-promoted = test_m["test_pr_auc"] > champ_auc
+# Scores are comparable only when both models were tested on the same quarters
+comparable = champ is not None and champ.tags.get("test_quarters") == ",".join(TEST_Q)
+promoted = not comparable or test_m["test_pr_auc"] > champ_auc
 if promoted:
     client.set_registered_model_alias(MODEL, "champion", new_v)
     client.set_registered_model_alias(MODEL_FE, "champion", new_fe_v)
 print(f"new version {new_v}: test PR AUC {test_m['test_pr_auc']:.4f}, champion {champ_auc:.4f}, promoted {promoted}")
 dbutils.jobs.taskValues.set("promoted", "true" if promoted else "false")
 dbutils.jobs.taskValues.set("model_version", str(new_v))
-
-# COMMAND ----------
-# MAGIC %md ## Batch scoring of the test quarters through the feature store
-
-# COMMAND ----------
-champ_fe = client.get_model_version_by_alias(MODEL_FE, "champion")
-thr = float(champ_fe.tags.get("alert_threshold", threshold))
-to_score = (spark.table(T("gld_case")).where(F.col("quarter").isin(TEST_Q))
-            .select("primaryid", "quarter", F.col("fda_dt").cast("timestamp").alias("report_ts"), F.col("died").alias("label")))
-scored = (fe.score_batch(model_uri=f"models:/{MODEL_FE}@champion", df=to_score, result_type="double")
-          .select("primaryid", "quarter", "report_ts", "label", F.col("prediction").alias("score"))
-          .withColumn("alert", (F.col("score") >= thr).cast("int"))
-          .withColumn("model_version", F.lit(str(champ_fe.version)))
-          .withColumn("scored_at", F.current_timestamp()))
-scored.createOrReplaceTempView("new_scores")
-
-spark.sql(f"""
-CREATE TABLE IF NOT EXISTS {T('prd_case_triage')} (
-  primaryid BIGINT, quarter STRING, report_ts TIMESTAMP, label INT, score DOUBLE, alert INT,
-  model_version STRING, scored_at TIMESTAMP)
-CLUSTER BY (quarter)
-COMMENT 'Triage scores of the champion model for test quarter cases, with the true outcome for monitoring'
-TBLPROPERTIES (delta.enableChangeDataFeed = true)
-""")
-spark.sql(f"""
-MERGE INTO {T('prd_case_triage')} t USING new_scores s ON t.primaryid = s.primaryid
-WHEN MATCHED THEN UPDATE SET *
-WHEN NOT MATCHED THEN INSERT *
-""")
-display(spark.sql(f"""
-SELECT quarter, count(*) AS cases, sum(alert) AS alerts, round(avg(label) * 100, 2) AS death_pct,
-       round(sum(alert * label) / sum(alert) * 100, 1) AS alert_precision_pct,
-       round(sum(alert * label) / sum(label) * 100, 1) AS alert_recall_pct
-FROM {T('prd_case_triage')} GROUP BY quarter ORDER BY quarter"""))
-
-# COMMAND ----------
-# MAGIC %md ## Monitoring: feature drift (PSI) and a Data Quality Monitoring inference profile
-
-# COMMAND ----------
-def psi(expected, actual, bins=10):
-    edges = np.unique(np.nanquantile(expected, np.linspace(0, 1, bins + 1)))
-    if len(edges) < 3:
-        return 0.0
-    e = np.histogram(np.clip(expected, edges[0], edges[-1]), edges)[0] / max(np.isfinite(expected).sum(), 1)
-    a = np.histogram(np.clip(actual, edges[0], edges[-1]), edges)[0] / max(np.isfinite(actual).sum(), 1)
-    e, a = np.clip(e, 1e-4, None), np.clip(a, 1e-4, None)
-    return float(((a - e) * np.log(a / e)).sum())
-
-
-drift = [{"feature": c, "psi": psi(train[c].to_numpy(float), test[c].to_numpy(float))} for c in NUM]
-drift.append({"feature": "score", "psi": psi(best.predict_proba(valid[FEATURES])[:, 1], p_test)})
-drift = pd.DataFrame(drift).assign(status=lambda d: np.select([d.psi >= 0.25, d.psi >= 0.1], ["shift", "watch"], "stable"),
-                                   train_quarters=",".join(TRAIN_Q), test_quarters=",".join(TEST_Q))
-spark.createDataFrame(drift).withColumn("computed_at", F.current_timestamp()) \
-    .write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(T("mon_feature_drift"))
-display(drift.sort_values("psi", ascending=False))
-with mlflow.start_run(run_id=RUN_ID):
-    mlflow.log_metrics({f"psi_{r.feature}": r.psi for r in drift.itertuples()})
-
-monitor_status = "not attempted"
-try:
-    from databricks.sdk import WorkspaceClient
-    from databricks.sdk.service.catalog import MonitorInferenceLog, MonitorInferenceLogProblemType
-    w = WorkspaceClient()
-    try:
-        w.quality_monitors.get(table_name=T("prd_case_triage"))
-        monitor_status = "exists"
-    except Exception:
-        w.quality_monitors.create(
-            table_name=T("prd_case_triage"), assets_dir="/Workspace/Shared/signalscope/monitoring",
-            output_schema_name=f"{CAT}.{SCH}",
-            inference_log=MonitorInferenceLog(
-                problem_type=MonitorInferenceLogProblemType.PROBLEM_TYPE_CLASSIFICATION, prediction_col="alert",
-                label_col="label", model_id_col="model_version", timestamp_col="report_ts", granularities=["1 week"]))
-        monitor_status = "created"
-    w.quality_monitors.run_refresh(table_name=T("prd_case_triage"))
-    monitor_status += ", refresh started"
-except Exception as e:
-    monitor_status = f"unavailable: {str(e)[:200]}"
-print("data quality monitor:", monitor_status)
-with mlflow.start_run(run_id=RUN_ID):
-    mlflow.set_tag("data_quality_monitor", monitor_status)
