@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 data/
 evidence/
+PROJECT_EXPLAINED.md
+scripts/
+PROJECT_EXPLAINED.pdf
+deliverables/
