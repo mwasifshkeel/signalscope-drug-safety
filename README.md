@@ -1,56 +1,66 @@
 # SignalScope
 
-Finds drug side effects that are reported to the FDA far more often than chance explains, and checks whether the
-official label already warns about them. Built entirely on Databricks Free Edition.
+SignalScope flags drug–reaction pairs that appear more often than expected in FDA reports. Reviewers check label excerpts and record decisions in a [Streamlit app](app/) on **Databricks Free Edition**.
+
+Reports alone cannot establish whether a drug caused a reaction.
+
+## Results (2024 Q1–2025 Q4)
+
+| Measure | Result |
+| --- | ---: |
+| Raw reports received | 3,237,109 |
+| Current cases after updates and withdrawals | 2,818,517 |
+| Drug–reaction pairs with at least 3 cases | 752,299 |
+| Pairs flagged by all four methods | 388,344 |
+| Known drug–reaction pairs detected | 15 of 15 |
+| Selected signals reviewed by the LLM | 300 |
+
+## How it works
+
+- **[Data pipeline](notebooks/02_pipeline.py)** — Lakeflow builds Bronze, Silver and Gold Delta tables. AUTO CDC tracks corrections and withdrawals.
+- **[Signal detection](notebooks/04_signals.py)** — PRR, ROR, IC and MGPS must all flag the pair. After an exact text search of available labels, [Vector Search and an LLM](notebooks/05_judge.py) review selected unmatched pairs.
+- **[Triage](notebooks/06_triage.py)** — The model prioritizes reports likely to involve a fatal outcome. MLflow tracks versions. Monitoring checks for drift every two days.
+
+## Run on Databricks
+
+Install Git and the [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/tutorial). As a workspace admin, create the groups `ss_engineers`, `ss_scientists` and `ss_analysts`.
+
+Replace the workspace URL below. Before validation, check that [databricks.yml](databricks.yml) names your SQL warehouse (default `Serverless Starter Warehouse`).
+
+```bash
+git clone https://github.com/mwasifshkeel/signalscope-drug-safety.git
+cd signalscope-drug-safety
+databricks auth login --host https://YOUR-WORKSPACE-URL --profile signalscope
+databricks bundle validate -p signalscope
+databricks bundle deploy -p signalscope
+databricks bundle run signalscope_job -p signalscope
+databricks bundle run signalscope_app -p signalscope
+databricks bundle run signalscope_finish_job -p signalscope
+```
+
+Open the **signalscope** app after the final job grants access. The AI/BI dashboard and Genie space are configured separately.
+
+## Verify the run
+
+In the SQL editor, compare the output with the 2024–2025 run (8 quarters, 2,818,517 cases).
+
+```sql
+SELECT quarter, cases
+FROM workspace.signalscope.gld_quarter_summary
+ORDER BY quarter;
+```
+
+Check the governance task for failed or skipped grants. Run summaries are under `/Volumes/workspace/signalscope/evidence/`.
+
+## Data sources
+
+- [FDA FAERS quarterly files](https://www.fda.gov/drugs/fda-adverse-event-monitoring-system-aems/fda-adverse-event-monitoring-system-aems-latest-quarterly-data-files) · [FDA reuse policy](https://www.fda.gov/about-fda/about-website/website-policies)
+- [openFDA drug labels](https://open.fda.gov/apis/drug/label/) · [CC0 unless otherwise noted](https://open.fda.gov/license/)
 
 ## Team
 
-| Name                   | GitHub                                         |
-| ---------------------- | ---------------------------------------------- |
-| Muhammad Muntazar      | [@Muntazar](https://github.com/Muntazar)       |
-| Muhammad Wasif Shakeel | [@Overproness](https://github.com/Overproness) |
-| Adyaan Ahmed           | [@Adyaan](https://github.com/Adyaan)           |
-
-## What it does
-
-1. Loads eight quarters of FDA adverse event reports (FAERS) through a Lakeflow pipeline.
-2. Detects signals with four standard methods: PRR, ROR, information component and MGPS.
-3. Checks each signal against the drug label using text search, Vector Search and an LLM judge.
-4. Ranks incoming reports by risk of death with a model that is served and monitored for drift.
-5. Shows results in a review app, an AI/BI dashboard and Genie, governed by Unity Catalog.
-
-## Run it
-
-```bash
-databricks bundle deploy
-databricks bundle run signalscope_job          # data, signals, label check, model, monitoring
-databricks bundle run signalscope_app          # review app
-databricks bundle run signalscope_finish_job   # governance and evidence export
-```
-
-The `signalscope_monitoring` job runs on its own every two days.
-
-## Layout
-
-| Path | Contents |
+| Contributor | Main work |
 | --- | --- |
-| databricks.yml | Pipeline, jobs and app |
-| notebooks/00_setup | Schema, volumes, review table |
-| notebooks/01_ingest | One FAERS quarter into the landing volume |
-| notebooks/02_pipeline | Bronze, silver and gold tables |
-| notebooks/03_enrich | Drug names, label text, vector index |
-| notebooks/04_signals | Signal statistics |
-| notebooks/05_judge | Label check |
-| notebooks/06_triage | Feature table, model training and registry |
-| notebooks/07_serve | Model serving endpoint |
-| notebooks/08_govern | Permissions, row filter, column mask, Delta operations |
-| notebooks/09_evidence | Run evidence exported as files |
-| notebooks/10_monitor | Batch scoring and drift |
-| app/ | Streamlit review app |
-
-## Data
-
-- [FDA Adverse Event Reporting System](https://fis.fda.gov/extensions/FPD-QDE-FAERS/FPD-QDE-FAERS.html), quarterly files
-- [openFDA drug label API](https://open.fda.gov/apis/drug/label/)
-
-Reports are voluntary and unverified. A signal is a reason to investigate, not proof that a drug caused harm.
+| [Muhammad Wasif Shakeel](https://github.com/mwasifshkeel) | Ingestion, data quality, case history and deployment |
+| [Muhammad Muntazar](https://github.com/Overproness) | Signal detection, model training, serving and monitoring |
+| [Adyaan Ahmed](https://github.com/Adyaanismyname) | Label review, app, dashboard, Genie and governance |
