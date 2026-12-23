@@ -1,13 +1,41 @@
 # SignalScope
 
-SignalScope flags drug–reaction pairs that appear more often than expected in FDA reports. Reviewers check label excerpts and record decisions in a [Streamlit app](app/) on **Databricks Free Edition**.
+SignalScope screens FDA adverse event reports for drug–reaction pairs that appear more often than expected. Across eight quarters, the pipeline processed **3.24 million reports** and retained **2.82 million current cases** after corrections and withdrawals. A flagged pair warrants investigation, but these reports alone cannot establish causation.
 
-Reports alone cannot establish whether a drug caused a reaction.
+[Dashboards](#dashboards) · [Results](#results-2024-q12025-q4) · [How it works](#how-it-works) · [Run on Databricks](#run-on-databricks) · [Team](#team)
+
+## Dashboards
+
+### Which signals appear in drug labels?
+
+[![Databricks dashboard comparing four detection methods, exact label matches and the LLM review of 300 signals](screenshots/label-coverage.png)](screenshots/label-coverage.png)
+
+An exact wording search matched **13,101** signals to drug labels. For **300** selected pairs without an exact match, the language model found supporting wording in **44** cases. For the other **256**, reviewers need to check whether the retrieved excerpts missed relevant wording.
+
+| Safety review queue | Report prioritization |
+|:---|:---|
+| [![Review queue with observed and expected counts, signal strength and review status](screenshots/review-queue.png)](screenshots/review-queue.png) | [![Model health dashboard showing quarterly alert quality and the share of reports prioritized for review](screenshots/model-health.png)](screenshots/model-health.png) |
+| Reviewers compare observed and expected counts for each flagged pair. | The model prioritized **43,130 of 796,815 reports** (5.4%) in the last two quarters of 2025. |
+
+<details>
+<summary><strong>Follow one signal from the queue to the review app</strong></summary>
+
+The first row shows 96 reports for a drug–reaction pair, compared with 0.10 expected if the two occurred independently. The [Streamlit app](app/) shows the same counts alongside the model's explanation. A reviewer can check the evidence, record a decision and explain why.
+
+[![Streamlit evidence panel with observed and expected counts, a model-generated explanation and three reviewer choices](screenshots/evidence-review.png)](screenshots/evidence-review.png)
+
+</details>
+
+### Did the report mix change?
+
+The latest batch had **zero missing or invalid scores** and a stable overall Population Stability Index (PSI) of **0.0108**. Two-day windows reveal spikes in August and November 2025 that the overall figure hides.
+
+[![Score quality checks and a time series of two-day PSI values with peaks in August and November 2025](screenshots/score-drift.png)](screenshots/score-drift.png)
 
 ## Results (2024 Q1–2025 Q4)
 
 | Measure | Result |
-| --- | ---: |
+|:---|---:|
 | Raw reports received | 3,237,109 |
 | Current cases after updates and withdrawals | 2,818,517 |
 | Drug–reaction pairs with at least 3 cases | 752,299 |
@@ -17,9 +45,10 @@ Reports alone cannot establish whether a drug caused a reaction.
 
 ## How it works
 
-- **[Data pipeline](notebooks/02_pipeline.py)** — Lakeflow builds Bronze, Silver and Gold Delta tables. AUTO CDC tracks corrections and withdrawals.
-- **[Signal detection](notebooks/04_signals.py)** — PRR, ROR, IC and MGPS must all flag the pair. After an exact text search of available labels, [Vector Search and an LLM](notebooks/05_judge.py) review selected unmatched pairs.
-- **[Triage](notebooks/06_triage.py)** — The model prioritizes reports likely to involve a fatal outcome. MLflow tracks versions. Monitoring checks for drift every two days.
+1. **[Prepare the data](notebooks/02_pipeline.py).** Lakeflow builds Bronze, Silver and Gold Delta tables on Databricks Free Edition. AUTO CDC tracks corrections and withdrawals so that updated cases retain their history.
+2. **[Detect signals](notebooks/04_signals.py).** A pair passes the screening step when all four methods (PRR, ROR, IC and MGPS) flag it.
+3. **[Check the labels](notebooks/05_judge.py).** After an exact text search, Vector Search retrieves label excerpts for selected unmatched pairs. A language model reviews the excerpts and a human reviewer records the decision in the [app](app/).
+4. **[Prioritize reports](notebooks/06_triage.py).** A separate model prioritizes reports likely to involve a fatal outcome. MLflow tracks model versions. Monitoring checks for changes in the score distribution every two days.
 
 ## Run on Databricks
 
@@ -38,11 +67,11 @@ databricks bundle run signalscope_app -p signalscope
 databricks bundle run signalscope_finish_job -p signalscope
 ```
 
-Open the **signalscope** app after the final job grants access. The AI/BI dashboard and Genie space are configured separately.
+Open the `signalscope` app after the final job grants access. Configure the AI/BI dashboard and Genie space separately.
 
 ## Verify the run
 
-In the SQL editor, compare the output with the 2024–2025 run (8 quarters, 2,818,517 cases).
+Run this query in the SQL editor. For the 2024–2025 data, the eight quarterly counts should total **2,818,517** current cases.
 
 ```sql
 SELECT quarter, cases
@@ -60,7 +89,7 @@ Check the governance task for failed or skipped grants. Run summaries are under 
 ## Team
 
 | Contributor | Main work |
-| --- | --- |
+|:---|:---|
 | [Muhammad Wasif Shakeel](https://github.com/mwasifshkeel) | Ingestion, data quality, case history and deployment |
 | [Muhammad Muntazar](https://github.com/Overproness) | Signal detection, model training, serving and monitoring |
 | [Adyaan Ahmed](https://github.com/Adyaanismyname) | Label review, app, dashboard, Genie and governance |
